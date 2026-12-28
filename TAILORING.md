@@ -14,13 +14,13 @@ Stop when you can answer step 1 from evidence instead of guesses.
 
 Write these from what the prototype showed:
 
-- **Goal**, and how someone would observe that it was met.
-- **Non-goals.**
-- **What we learned:** what worked, what broke, what surprised us.
-- **Prototype code:** keep, rewrite or discard, decided per part. The default is discard.
-- **Biggest unknowns**, ranked by how much of the plan each could overturn.
+- Goal, and how someone would observe that it was met.
+- Non-goals.
+- What we learned: what worked, what broke, what surprised us.
+- Prototype code: keep, rewrite or discard, decided per part. The default is discard.
+- Biggest unknowns, ranked by how much of the plan each could overturn.
 
-**Human checkpoint 1:** the human confirms the goal and non-goals. Everything below depends on them.
+Human checkpoint 1: the human confirms the goal and non-goals. Everything below depends on them.
 
 ## Step 2. Classify the workstreams
 
@@ -38,7 +38,7 @@ Split the project into workstreams. Answer five questions for each one.
 
 ### Starting points
 
-These are from research done in December 2026. They go stale, so step 3 re-checks the rows you use.
+These rows come from research done in December 2026 and will go stale, so re-check the rows you use in step 3.
 
 | Workstream | Machine check | Unmergeable files | Starting stance |
 |---|---|---|---|
@@ -89,9 +89,9 @@ Fill in `PROJECT.template.md`. Keep it under 100 lines.
 
 Build the checks, the contract generators and the access limits before any feature work. These are the first tasks.
 
-## Step 6. Prove it
+## Step 6. Test the setup
 
-Rules that haven't been exercised don't count. The second agent runs these drills:
+A rule counts only after a drill has exercised it. The second agent runs these drills:
 
 | Drill | Passes when |
 |---|---|
@@ -104,7 +104,7 @@ Rules that haven't been exercised don't count. The second agent runs these drill
 
 Then run one real task through each workstream, start to finish.
 
-**Human checkpoint 2:** the human reads `PROJECT.md` and the drill results, and approves.
+Human checkpoint 2: the human reads `PROJECT.md` and the drill results, and approves.
 
 ## Step 7. Re-tailor when something changes
 

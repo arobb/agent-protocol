@@ -1,10 +1,10 @@
 # agent-protocol
 
-A small, reusable protocol for several coding agents working in one git repository, with a human involved only where it matters.
+A small, reusable protocol for several coding agents working in one git repository. Agents ask a human to approve actions that leave the repository or can't be undone, and changes to the project's goals.
 
 Every project uses the same `PROTOCOL.md`. After prototyping, each project researches its needs and records its own settings in `PROJECT.md`.
 
-**Status: v0.1.** The claim tool is tested. The protocol as a whole has not yet been used on a real project.
+Status: v0.1. The claim tool is tested, but no real project has used the whole protocol yet.
 
 | File | Purpose |
 |---|---|
@@ -12,7 +12,7 @@ Every project uses the same `PROTOCOL.md`. After prototyping, each project resea
 | `WRITING.md` | How agents write docs, task notes, commit messages and replies |
 | `TAILORING.md` | How to turn a prototype into an approved `PROJECT.md` |
 | `PROJECT.template.md` | What tailoring fills in |
-| `claim.py` | Gives each task to exactly one agent. Needs Python 3 and git, nothing else |
+| `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
 
 ## Use it in a project
 
@@ -22,7 +22,7 @@ Every project uses the same `PROTOCOL.md`. After prototyping, each project resea
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
 5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge.
 
-To upgrade, replace the copied files. Project-specific rules live only in `PROJECT.md`, so nothing is lost.
+To upgrade, replace the copied files. Your project-specific rules stay in `PROJECT.md`.
 
 ## Claims
 
@@ -31,7 +31,7 @@ claim.py run T-014 -- ./do-task T-014
 claim.py list
 ```
 
-Claims are refs on the git remote under `refs/claims/`. If your host rejects those, set `CLAIM_PREFIX=refs/heads/claims/`. Run `claim.py --help` for the rest.
+Claims are refs on the git remote under `refs/claims/`. If your host rejects those, set `CLAIM_PREFIX=refs/heads/claims/`. `claim.py --help` lists all commands and exit codes.
 
 ## Tests
 
@@ -39,7 +39,7 @@ Claims are refs on the git remote under `refs/claims/`. If your host rejects tho
 tests/test_claim.sh
 ```
 
-Takes about a minute. It covers racing agents, expiry, crashes, lost claims and remote outages, all against a temporary local repository.
+The tests take about a minute and cover racing agents, expiry, crashes, lost claims and remote outages against a temporary local repository.
 
 ## License
 

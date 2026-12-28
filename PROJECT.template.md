@@ -53,7 +53,7 @@ Rows marked *example* show the expected level of detail. Replace them.
 
 ## Things agents get wrong here
 
-Add a line only after it has happened.
+Add a line only after an agent has made the mistake.
 
 ## Drill results
 

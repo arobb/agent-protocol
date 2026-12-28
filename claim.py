@@ -118,7 +118,7 @@ def stop(child):
         try:
             os.killpg(child.pid, sig)
             child.wait(timeout=10)
-        except (ProcessLookupError, PermissionError):  # already gone (macOS uses the latter)
+        except (ProcessLookupError, PermissionError):  # process is gone (macOS raises PermissionError)
             return
         except subprocess.TimeoutExpired:
             pass
@@ -146,7 +146,7 @@ def run(resources, owner, ttl, command):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         renewed = time.time()
-        for r in resources:      # all or nothing, and never wait, so no deadlock
+        for r in resources:      # take all or none without waiting, to avoid deadlock
             ok, info = take(r, owner, ttl)
             if not ok:
                 print(f"refused: {r} is held by {info}", file=sys.stderr)
