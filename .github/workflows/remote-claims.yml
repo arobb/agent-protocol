@@ -1,0 +1,42 @@
+# Checks claim.py against this repository on the real host, and on macOS.
+name: remote-claims
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [claim.py, tests/**, .github/workflows/remote-claims.yml]
+permissions:
+  contents: read
+jobs:
+  real-remote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # to create and delete claim refs
+    steps:
+      - uses: actions/checkout@v4
+      - name: Claim, refuse a second agent, release
+        shell: bash
+        run: |
+          works=0
+          for prefix in refs/claims/ refs/heads/claims/; do
+            export CLAIM_PREFIX=$prefix
+            task="smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            run() { AGENT_ID=$1 ./claim.py "$2" "$task"; echo "$prefix $1 $2 -> $?" >&2; }
+            step() { local rc=0; AGENT_ID=$1 ./claim.py "$2" "$task" || rc=$?; echo "$rc"; }
+            got="$(step a claim) $(step b claim) $(step a check) $(step a release)"
+            if [ "$got" = "0 1 0 0" ]; then
+              echo "::notice::$prefix works"; works=1
+            else
+              echo "::warning::$prefix failed: exit codes $got, wanted 0 1 0 0"
+            fi
+          done
+          left=$(git ls-remote origin 'refs/claims/*' 'refs/heads/claims/*')
+          if [ -n "$left" ]; then echo "::warning::claim refs left behind: $left"; fi
+          [ "$works" = 1 ]
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/test_claim.sh
