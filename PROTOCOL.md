@@ -113,3 +113,7 @@ Don't ask what a test, a search or a cheap experiment can answer. Silence is nev
 ## 9. Stop and report
 
 Stop the run, not just the task, when a budget is used up, main is broken and one repair attempt failed, a check is found to be wrong, or a whole cycle ends with no merged work.
+
+## 10. Writing
+
+Follow `WRITING.md` for all text you write, including task files, decisions, questions and commit messages.

@@ -2,13 +2,14 @@
 
 A small, reusable protocol for several coding agents working in one git repository, with a human involved only where it matters.
 
-The rules stay fixed. Each project tailors them after its prototype, using its own research.
+Every project uses the same `PROTOCOL.md`. After prototyping, each project researches its needs and records its own settings in `PROJECT.md`.
 
 **Status: v0.1.** The claim tool is tested. The protocol as a whole has not yet been used on a real project.
 
 | File | Purpose |
 |---|---|
 | `PROTOCOL.md` | Rules that are the same in every project |
+| `WRITING.md` | How agents write docs, task notes, commit messages and replies |
 | `TAILORING.md` | How to turn a prototype into an approved `PROJECT.md` |
 | `PROJECT.template.md` | What tailoring fills in |
 | `claim.py` | Gives each task to exactly one agent. Needs Python 3 and git, nothing else |
@@ -16,7 +17,7 @@ The rules stay fixed. Each project tailors them after its prototype, using its o
 ## Use it in a project
 
 1. Build a rough prototype first.
-2. Copy `PROTOCOL.md`, `TAILORING.md`, `PROJECT.template.md` and `claim.py` into the project. If you redistribute it, include `LICENSE` too.
+2. Copy `PROTOCOL.md`, `TAILORING.md`, `PROJECT.template.md`, `WRITING.md` and `claim.py` into the project. If you redistribute it, include `LICENSE` too.
 3. Tell one agent: *"Follow TAILORING.md for this project."*
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
 5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge.
