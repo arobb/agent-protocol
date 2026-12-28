@@ -1,6 +1,8 @@
 # Project: <name>
 
-Protocol: kernel v0.1. Status: draft | approved by <human> on <date>.
+- Protocol version: 0.1
+- Status: draft | approved by <human> on <date>
+
 Rows marked *example* show the expected level of detail. Replace them.
 
 ## Charter

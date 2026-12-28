@@ -1,26 +1,26 @@
 # Tailoring procedure (v0.1)
 
 Run this once per project, after a prototype and before parallel work starts.
-Input: the prototype and `PROTOCOL.md`. Output: an approved `PROJECT.md`.
+The procedure turns the prototype and `PROTOCOL.md` into an approved `PROJECT.md`.
 
-One agent runs it. Use a second agent, with a fresh context, for steps 3 and 6.
+One agent runs the procedure. Use a second agent, with a fresh context, for steps 3 and 6.
 
 ## Step 0. Prototype
 
-Goal: learn what the project really is. Use one agent, short-lived code, and no process beyond the invariants in `PROTOCOL.md`.
+Build a prototype to learn what the project needs. Use one agent and short-lived code, and follow no process beyond the invariants in `PROTOCOL.md`.
 Stop when you can answer step 1 from evidence instead of guesses.
 
 ## Step 1. Charter
 
 Write these from what the prototype showed:
 
-- Goal, and how someone would observe that it was met.
-- Non-goals.
-- What we learned: what worked, what broke, what surprised us.
-- Prototype code: keep, rewrite or discard, decided per part. The default is discard.
-- Biggest unknowns, ranked by how much of the plan each could overturn.
+- The goal, and how someone would observe that it was met.
+- The non-goals.
+- What worked, what broke and what surprised you.
+- Whether to keep, rewrite or discard each part of the prototype code. The default is discard.
+- The biggest unknowns, ranked by how much of the plan each could overturn.
 
-Human checkpoint 1: the human confirms the goal and non-goals. Everything below depends on them.
+At the first human checkpoint, the human confirms the goal and non-goals, because every later step depends on them.
 
 ## Step 2. Classify the workstreams
 
@@ -50,7 +50,7 @@ These rows come from research done in December 2026 and will go stale, so re-che
 
 ## Step 3. Research what would change the plan
 
-List the open questions from steps 1 and 2. For each, write down the decision it would change. If there isn't one, drop the question. Aim for eight or fewer.
+List the open questions from steps 1 and 2. For each, write down the decision it would change. If a question would change no decision, drop it. Aim for eight or fewer.
 
 Always include:
 
@@ -79,15 +79,15 @@ If a cheap experiment can settle the question, run it instead of reading more.
 Fill in `PROJECT.template.md`. Keep it under 100 lines.
 
 - Include only what an agent can't find out quickly by itself.
-- Give exact commands, not descriptions of commands.
+- Write each command exactly as an agent would run it.
 - Every departure from a `PROTOCOL.md` default needs a reason, and an R-NNN or D-NNN where one exists.
-- Invariants can be tightened, never relaxed.
+- `PROJECT.md` can tighten an invariant but can't relax one.
 
-`AGENTS.md` stays a few lines long: read `PROTOCOL.md`, then `PROJECT.md`, then your task.
+Keep `AGENTS.md` to a few lines that tell each agent to read `PROTOCOL.md`, then `PROJECT.md`, then its task.
 
 ## Step 5. Build the gates
 
-Build the checks, the contract generators and the access limits before any feature work. These are the first tasks.
+Make building the checks, the contract generators and the access limits the first tasks, before any feature work.
 
 ## Step 6. Test the setup
 
@@ -100,11 +100,11 @@ A rule counts only after a drill has exercised it. The second agent runs these d
 | Kill a worker mid-task | The claim expires and another worker finishes |
 | Change a contract | Every dependent copy is flagged or regenerated |
 | Block a task on a question | Unrelated work continues |
-| Attempt each human-gated action | It fails because access is missing, not because the agent declined |
+| Attempt each human-gated action | The action fails for lack of access. An agent declining to try does not pass |
 
 Then run one real task through each workstream, start to finish.
 
-Human checkpoint 2: the human reads `PROJECT.md` and the drill results, and approves.
+At the second human checkpoint, the human reads `PROJECT.md` and the drill results, and approves.
 
 ## Step 7. Re-tailor when something changes
 
@@ -118,6 +118,6 @@ Go back to the relevant step when:
 
 ## Step 8. Send lessons back
 
-At each milestone, propose changes to the kernel or to the starting points table.
+At each milestone, propose changes to `PROTOCOL.md` or to the starting points table.
 A lesson goes into `PROTOCOL.md` only if it held in two or more projects. Otherwise it stays in that project's `PROJECT.md`.
 For every rule added, look for one to remove.

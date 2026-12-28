@@ -1,14 +1,14 @@
-# Agent protocol (kernel v0.1)
+# Agent protocol (v0.1)
 
-Rules for several agents building one project in one git repository.
+These rules apply to several agents building one project in one git repository.
 This file is the same in every project. Do not edit it inside a project.
 Everything project-specific lives in `PROJECT.md`, written by following `TAILORING.md`.
 
-If `PROJECT.md` is missing or not approved, stop: run `TAILORING.md` first.
+If `PROJECT.md` is missing or not approved, stop and run `TAILORING.md` first.
 
 ## 1. Invariants
 
-`PROJECT.md` cannot relax these.
+`PROJECT.md` cannot relax these rules.
 
 1. A human approves anything that can't be undone or leaves the repository, including spending money, ordering, publishing, releasing, contacting people, and physical work with a safety risk.
 2. Enforce those approvals by withholding access, because instructions alone can be ignored. Agents hold no credentials for the actions above.
@@ -37,14 +37,14 @@ A role defines what an agent may do. One agent can hold different roles at diffe
 
 | Role | Does | Must not |
 |---|---|---|
-| Planner | Turns goals into tasks. Ends each cycle by deciding: continue, re-plan, or stop | Edit product files |
+| Planner | Turns goals into tasks. Ends each cycle by deciding whether to continue, re-plan or stop | Edit product files |
 | Integrator | Sole writer of `contracts/` and generated files | Take feature tasks |
 | Worker | Completes one claimed task | Edit `contracts/`, or widen the task |
 | Verifier | Tries to show the change is wrong | Fix what it finds |
 
 ## 4. Tasks
 
-One file per task, `tasks/T-NNN.md`. Don't keep a shared board file, because agents' edits to it would conflict. Generate a board view if you want one.
+Each task has its own file, `tasks/T-NNN.md`. Don't keep a shared board file, because agents' edits to it would conflict. Generate a board view if you want one.
 
 ```
 ---
@@ -60,24 +60,23 @@ Out of scope:
 Notes from earlier attempts:
 ```
 
-Two states are not stored, because they can be read from their source:
-*claimed* means a live claim exists, and *in review* means an open change exists.
+The task file doesn't record whether a task is claimed or in review. A task is claimed while a live claim exists, and in review while an open change exists.
 
 ## 5. Task loop
 
-The harness runs each task, from first edit to merge, under one command that holds its claims:
+The harness (the program that runs the agents) runs each task, from first edit to merge, under one command that holds its claims:
 
 ```
 claim.py run T-014 path:hw/pcb/main.kicad_pcb -- ./do-task T-014
 ```
 
-`do-task` is the project's script: start a worker, then a verifier, then merge. List a `path:` claim for every unmergeable file the task touches. The tool renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Agents never manage claims themselves.
+`do-task` is the project's script that starts a worker, then a verifier, then merges. List a `path:` claim for every unmergeable file the task touches. `claim.py` renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Agents never manage claims themselves.
 
 1. Pick an `open` task whose dependencies are `done`. If the claim is refused, pick another.
 2. The worker reads the task and the contracts it touches, and other files only as needed.
-3. It makes the change, then runs the task's check and the workstream's gates.
-4. It submits the change with the task id, what changed, and the check output.
-5. If it can't finish, it writes what was tried and learned in the task file, then stops.
+3. The worker makes the change, then runs the task's check and the workstream's gates (the checks required before a merge).
+4. The worker submits the change with the task id, what changed, and the check output.
+5. If the worker can't finish, it writes what was tried and learned in the task file, then stops.
 
 A task waiting on a human holds no claim. The planner schedules nothing else on its unmergeable files until the answer arrives.
 
@@ -90,13 +89,13 @@ Merge only when all of these are true:
 
 - The gates pass on current main plus this change.
 - The verifier passed it.
-- The task still holds every claim it started with (`claim.py check`). This stops a stalled task from overwriting its replacement's work.
+- The task still holds every claim it started with (`claim.py check`). This check stops a stalled task from overwriting its replacement's work.
 
 ## 7. Contracts
 
-Anything two workstreams both depend on is a file in `contracts/`: an API schema, pin map, register map, board outline or power budget.
+Put anything that two workstreams both depend on, such as an API schema, pin map, register map, board outline or power budget, in a file in `contracts/`.
 
-- One source per fact. Generate every other copy, and fail the build if a copy has drifted.
+- Keep one source for each fact. Generate every other copy, and fail the build if a copy has drifted.
 - Workers request changes with a task. The integrator makes them.
 - A contract change opens a follow-up task in each affected workstream.
 
@@ -105,14 +104,19 @@ Anything two workstreams both depend on is a file in `contracts/`: an API schema
 | Situation | Action |
 |---|---|
 | Reversible, small | Decide. The commit message is the record |
-| Reversible, but others will build on it | Decide. Record it in `decisions/D-NNN.md`: choice, reason, how to undo it |
-| Covered by invariant 1, or changes the goals | Ask in `questions/Q-NNN.md`: options, recommendation, what is blocked. Mark only that task `blocked` |
+| Reversible, but others will build on it | Decide, and record the choice, the reason and how to undo it in `decisions/D-NNN.md` |
+| Covered by invariant 1, or changes the goals | Ask in `questions/Q-NNN.md`, listing the options, your recommendation and what is blocked. Mark only that task `blocked` |
 
-Don't ask what a test, a search or a cheap experiment can answer. Silence is never approval.
+Don't ask what a test, a search or a cheap experiment can answer. Never treat a missing answer as approval.
 
 ## 9. Stop and report
 
-Stop the run, not just the task, when a budget is used up, main is broken and one repair attempt failed, a check is found to be wrong, or a whole cycle ends with no merged work.
+Stop the whole run and report when any of these happens:
+
+- A budget is used up.
+- Main is broken and one repair attempt failed.
+- A check is found to be wrong.
+- A whole cycle ends with no merged work.
 
 ## 10. Writing
 

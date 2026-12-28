@@ -10,14 +10,15 @@
   claim.py release T-014
   claim.py list
 
-A resource is any string: a task id, or path:<file> for an unmergeable file.
-Exit codes: 0 yes, 1 no (someone else has it, or you lost it), 2 error.
+A resource is any string, such as a task ID, or path:<file> for an unmergeable file.
+Exit codes are 0 for yes, 1 for no (someone else has it, or you lost it) and
+2 for an error.
 `run` returns the command's own exit code, or 1 if a claim was refused or lost.
 The command must cover the whole task through merge, because claims end when it does.
 
 Each claim is one ref on the remote. Every write says which value it expects to
 replace (--force-with-lease), so when agents race, the remote accepts only one.
-Main is never touched. Expiry compares clocks, so keep machines in sync.
+claim.py never changes main. Expiry compares clocks, so keep machines in sync.
 
 Environment: AGENT_ID (required except for run and list; must be unique),
 CLAIM_REMOTE (origin), CLAIM_PREFIX (refs/claims/).
@@ -76,7 +77,7 @@ def swap(ref, old, new):
         return True
     except Error:
         now = remote_refs(ref).get(ref, "")
-        if now == new:       # it landed, but the reply was lost
+        if now == new:       # the push succeeded, but the reply was lost
             return True
         if now != old:
             return False
@@ -164,7 +165,7 @@ def run(resources, owner, ttl, command):
                 if not renew_all(taken, owner, ttl):
                     return 1
                 renewed = started
-            except Error as e:   # network trouble: keep going until nearly expired
+            except Error as e:   # on network errors, run until claims near expiry
                 print(f"renew failed: {e}", file=sys.stderr)
                 if time.time() + ttl / 4 >= renewed + ttl:
                     print("claims about to expire, stopping", file=sys.stderr)

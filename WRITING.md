@@ -17,13 +17,14 @@ Follow this profile when you write docs, code comments, commit messages, PR desc
 
 ## Patterns to rewrite
 
-When a sentence matches a pattern below, you MUST rewrite the whole sentence instead of replacing one word.
+When a sentence matches a pattern below, rewrite the whole sentence instead of replacing one word.
 
 | Pattern | Bad | Good |
 |---|---|---|
 | Setup and payoff | The rules stay fixed. Each project tailors them after its prototype, using its own research. | After prototyping, each project researches its needs and adapts the shared rules. |
 | Contrast with something nobody said | This isn't a logging change. It's a reliability change. | This change makes logging more reliable. |
 | Colon reveal | The result: fewer retries. | The change reduces retries. |
+| Label in place of a sentence | Status: beta. Input: a CSV file. | The tool is in beta and reads a CSV file. |
 | Punchy fragments | No config. No setup. Just results. | It needs no configuration. |
 | Group of three for rhythm | The design is clean, robust, and scalable. | The design handles 10 times the current load. |
 | Trailing commentary | Added a timeout, ensuring a smoother experience. | I added a 30-second timeout. |
@@ -66,3 +67,5 @@ Reread the draft and fix any sentence that:
 5. Matches a pattern or word above.
 
 Check each rewritten sentence against the same list.
+
+When you check a whole repository, read every line, including headings, table cells, code comments and messages. Labels can stay in forms, templates and command references, where the reader fills in or looks up a value.

@@ -1,4 +1,4 @@
-# Checks claim.py against this repository on the real host, and on macOS.
+# Tests claim.py on macOS, and against this repository on GitHub.
 name: remote-claims
 on:
   workflow_dispatch:

@@ -1,10 +1,10 @@
 # agent-protocol
 
-A small, reusable protocol for several coding agents working in one git repository. Agents ask a human to approve actions that leave the repository or can't be undone, and changes to the project's goals.
+This repository holds a small, reusable protocol for several coding agents working in one git repository. Agents ask a human to approve actions that leave the repository or can't be undone, and changes to the project's goals.
 
 Every project uses the same `PROTOCOL.md`. After prototyping, each project researches its needs and records its own settings in `PROJECT.md`.
 
-Status: v0.1. The claim tool is tested, but no real project has used the whole protocol yet.
+This is version 0.1. The claim tool is tested, but no real project has used the whole protocol yet.
 
 | File | Purpose |
 |---|---|
@@ -18,11 +18,11 @@ Status: v0.1. The claim tool is tested, but no real project has used the whole p
 
 1. Build a rough prototype first.
 2. Copy `PROTOCOL.md`, `TAILORING.md`, `PROJECT.template.md`, `WRITING.md` and `claim.py` into the project. If you redistribute it, include `LICENSE` too.
-3. Tell one agent: *"Follow TAILORING.md for this project."*
+3. Tell one agent: "Follow TAILORING.md for this project."
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
 5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge.
 
-To upgrade, replace the copied files. Your project-specific rules stay in `PROJECT.md`.
+To upgrade, replace the copied files. Replacing them leaves your project-specific rules in `PROJECT.md` unchanged.
 
 ## Claims
 

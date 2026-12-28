@@ -52,7 +52,7 @@ c run T path:b -- true; expect "run is refused if any claim is taken" $? 1
 as z claim T; expect "a refused run keeps nothing" $? 0
 as z release T; as y release path:b
 
-# Losing a claim: delete it, then let another agent take it
+# Delete a held claim, then let another agent take it
 c run T --ttl 0.1 -- sh -c 'sleep 15; touch "$W/survived"' & pid=$!
 sleep 1.5
 ref=refs/claims/$(python3 -c 'import hashlib; print(hashlib.sha256(b"T").hexdigest()[:20])')
