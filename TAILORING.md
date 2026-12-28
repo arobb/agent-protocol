@@ -50,7 +50,7 @@ These rows come from research done in December 2026 and will go stale, so re-che
 
 ## Step 3. Research what would change the plan
 
-List the open questions from steps 1 and 2. For each, write down **the decision it would change**. If there isn't one, drop the question. Aim for eight or fewer.
+List the open questions from steps 1 and 2. For each, write down the decision it would change. If there isn't one, drop the question. Aim for eight or fewer.
 
 Always include:
 
