@@ -252,7 +252,7 @@ as "$X" release T
 
 # Outages
 mv ../origin.git ../gone
-as x claim T; expect "an unreachable remote is an error, not a refusal" $? 2
+as x claim T >/dev/null; expect "an unreachable remote is an error, not a refusal" $? 2
 mv ../gone ../origin.git
 
 # A git call that hangs, and a command that ignores SIGTERM
