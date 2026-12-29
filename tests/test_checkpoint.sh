@@ -255,6 +255,10 @@ git checkout -q -f main; git sparse-checkout set --no-cone /kept; mkdir outside;
 id=$(cp_as "$Y" save T --meta "$W/meta.json"); [ $? = 0 ] && [ "$(git show "$id:outside/new" "$id:script")" = "$(printf 'o\nchanged')" ] && [ "$(git show "$id:renamed" | wc -l)" -eq 3 ]
 expect "save includes changes outside a sparse checkout, and keeps files that aren't checked out" $? 0
 
+mkdir "$W/tools"; cp "$CLAIM" "$CP" "$W/tools"
+env -u PYTHONDONTWRITEBYTECODE python3 "$W/tools/checkpoint.py" list T >/dev/null 2>&1
+[ "$(ls "$W/tools" | wc -l)" -eq 2 ]; expect "the tool leaves no cache folder beside itself" $? 0
+
 O=$(as o claim U); other=$(cp_as "$O" save U --meta "$W/meta.json"); expect "another task can save" $? 0
 cp_as "$Y" drop T; expect "drop" $? 0
 cp_as - list T >/dev/null; expect "list fails when there are no checkpoints" $? 1
