@@ -30,7 +30,7 @@ Post a comment with `/claim-request` alone on the first line and one JSON object
 | `publish` | `identity`, `resources`, `commit`, optional `ttl` |
 | `list` | none |
 
-- `id` is new for every request, with up to 64 letters, digits, `-` and `_`.
+- `id` is a label that the reply repeats, with up to 64 letters, digits, `-` and `_`. Every comment is a separate request, even if its `id` was used before.
 - `resources` lists 1 to 10 resources. `claim` takes all of them under one identity or none. `renew`, `check` and `release` act on each one, and the error names those that the identity doesn't hold.
 - `commit` is the full 40-character id of a commit that is already on GitHub, for example on a side branch. It must contain the current target branch.
 - `ttl` is 5 to 240 minutes, 30 by default. `publish` also renews the claims for this time.
@@ -42,7 +42,7 @@ Other fields, and requests longer than 8,192 bytes, are rejected.
 The reply names the id of the request comment and contains one JSON object:
 
 ```
-{"id": "a7-claim-1", "exit": 0, "outcome": "ok", "output": "agent-7-3f9c0a1b2c3d", "error": "", "finished": 1767000000.0}
+{"id": "a7-claim-1", "exit": 0, "outcome": "ok", "output": "agent-7-3f9c0a1b2c3d", "error": "", "finished": 1767000000.0, "replayed": false}
 ```
 
 `finished` is in Unix time. The `output` of a successful `claim` is the identity to use in later requests.
@@ -50,21 +50,29 @@ The reply names the id of the request comment and contains one JSON object:
 | Exit | Outcome | What to do |
 |---|---|---|
 | 0 | `ok` | Continue |
-| 1 | `refused` | Stop work on any resource that you don't hold. `error` has the reason |
-| 2 | `unknown` | The action may have happened. After a `claim`, send `check` with the identity in `output`. After a `publish`, read the target branch and send `check` |
-| 3 | `invalid` | Nothing ran. Correct the request and send it with a new id |
+| 1 | `refused` | Stop work on any resource that you don't hold. `error` has the reason. If a `claim` was refused and `output` has an identity, send `release` as described below |
+| 2 | `unknown` | The action may have happened. Resolve it as described below before doing anything else |
+| 3 | `invalid` | Nothing ran. Correct the request and send it in a new comment |
 
-If no reply arrives, send the same request again with the same id. The broker runs each id at most once and returns the recorded result, which describes the claim at the time in `finished`. If the first run is still going or was interrupted, the repeat returns `unknown`. To run an action again, use a new id.
+When a `claim` fails, the broker releases whatever it took. If that also fails, `error` names the resources that may still be held. After an `unknown` claim, or a refused one that returned an identity, send `release` with that identity and every resource you asked for. The release is `refused` if the identity holds nothing. Then claim again.
+
+After an `unknown` publish, send `check` with all your claims, then compare the target branch with your commit:
+
+- If the branch contains the commit and `check` is `ok`, the commit is published. Don't publish it again.
+- If the branch doesn't contain the commit and `check` is `ok`, read `error`. Publish again only if its cause was temporary.
+- If `check` is `refused`, stop. Another agent may hold the claim.
+
+If no reply arrives, don't repeat the comment, because that would run the action a second time. Send `list` in a new comment and look for claims under your name, which must differ from other agents' names, or compare the target branch after a `publish`. A person can also run the same job again on GitHub. That never repeats the action. It returns the recorded result with `replayed` set to true, or `unknown` if the first run was interrupted. A replayed result describes the claim at the time in `finished`.
 
 ## Timing
 
-Expect 12 to 27 seconds from request to result. Those times come from a sandbox workflow that was started by a push, so a comment may take a different time, and GitHub can queue jobs for longer.
+Expect about 12 to 27 seconds from request to result. Those times were measured in a sandbox on 2026-12-29 with a prototype that was started by a push. This workflow has not been timed, and GitHub can queue jobs for longer.
 
 Count the `ttl` from when you sent the request. Renew when half of it is left, which with the default leaves 15 minutes to retry. If no renewal is confirmed, stop work before the last confirmed expiry. Avoid a `ttl` near the 5-minute minimum, because one slow job can use it up.
 
 ## What makes publishing enforceable
 
-The broker's publish is fenced by the claims, but it protects the target branch only if agents can't push there any other way. One setup that should enforce this:
+The broker publishes only while the identity holds its claims. This protects the target branch only if agents can't push there any other way. One setup that should enforce this:
 
 1. Add a deploy key with write access, and store its private half as the secret `BROKER_DEPLOY_KEY` in an environment called `claim-broker`.
 2. Restrict that environment to the default branch, so a workflow on another branch can't read the key.
@@ -72,12 +80,16 @@ The broker's publish is fenced by the claims, but it protects the target branch 
 
 This setup has not been tested. Without the key, the job uses its own token, and a ruleset that blocks agents would block the broker too.
 
+A publish that GitHub rejects, for example because of a ruleset, returns `unknown`, because `claim.py` can't tell a rejected push from a failed one. `error` has GitHub's message. Resolve it like any other `unknown` publish, and don't retry until the rule or the commit has changed.
+
 ## Limits
 
 - An agent with write access can edit or delete the refs under `refs/claims/` and `refs/broker/` directly. Claims therefore depend on agents using only the broker.
 - The broker answers only authors who can write to the repository, and other comments get no reply. It can't tell apart agents that share a GitHub account, and `list` and the replies show every identity, so one agent can use another's.
 - A published commit can change `claim.py`, `hosted/broker.py` or the workflows, and later requests then run the changed code. Review changes to those files before publishing them.
 - Supervision of hosted workers is cooperative unless their host can show a hard stop. The broker can't stop a worker, and nothing renews a claim unless the agent asks.
-- A push made with the job's own token doesn't start other workflows, and GitHub rejects it if it changes workflow files.
+- A push made with the job's own token doesn't start other workflows, and GitHub rejects it if it changes workflow files. That rejection also returns `unknown`.
+- One malformed ref under `refs/claims/` makes every `list` return `unknown` until someone deletes that ref with git.
+- A reply holds at most about 60,000 characters, so a long `list` is cut and `error` says so.
 - Resource names can contain only letters, digits, spaces and `._:/@+-`. They must start with a letter or digit and can't end with a space.
-- Each request leaves one small ref under `refs/broker/`. Delete old ones with git once nobody will repeat those requests.
+- Each request leaves one small ref under `refs/broker/`. Delete old ones with git once nobody will run those jobs again.
