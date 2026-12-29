@@ -8,10 +8,12 @@ Reads a JSON request on stdin, optionally after a first line that contains only
 Run it inside a full clone of the project. It uses the claim.py in the folder above its
 own, and never runs or checks out files from a requested commit.
 
-Each request id is recorded in its own ref on the remote before the action starts, so
-the action runs at most once. Sending the same request again returns the recorded result.
+REQUEST_KEY identifies the request. The workflow sets it to the id that GitHub gave the
+comment. The key gets its own ref on the remote before the action starts, so running the
+same job again returns the recorded result instead of repeating the action. The request's
+own id is only a label for the reply.
 
-Environment: BROKER_BRANCH (where publish pushes, main), BROKER_PREFIX (refs/broker/),
+Environment: REQUEST_KEY (required, digits), BROKER_BRANCH (where publish pushes, main), BROKER_PREFIX (refs/broker/),
 and the CLAIM_REMOTE and CLAIM_PREFIX that claim.py reads.
 """
 import contextlib
@@ -35,7 +37,8 @@ BRANCH = os.environ.get("BROKER_BRANCH") or "main"
 RECORDS = os.environ.get("BROKER_PREFIX") or "refs/broker/"
 MARKER = "/claim-request"
 OUTCOMES = ["ok", "refused", "unknown", "invalid"]   # the index is the exit code
-MAX_BYTES, MAX_RESOURCES, MAX_OUTPUT = 8192, 10, 20000
+MAX_BYTES, MAX_RESOURCES = 8192, 10
+MAX_OUTPUT, MAX_ERROR = 50000, 8000   # as JSON, so a reply fits in GitHub's 65,536 characters
 MIN_TTL, DEFAULT_TTL, MAX_TTL = 5, 30, 240           # minutes
 DEADLINE = 180   # seconds for the action, less than MIN_TTL so new claims outlast it
 
@@ -114,37 +117,58 @@ def validate(request):
             raise Invalid(f"ttl must be a number of minutes from {MIN_TTL} to {MAX_TTL}")
 
 
+def cut(text, limit):
+    """Shorten text until its JSON form fits the limit."""
+    while len(json.dumps(text)) > limit:
+        text = text[:len(text) * 9 // 10]
+    return text
+
+
 def make_result(request_id, code, output="", error=""):
-    if len(output) > MAX_OUTPUT:
-        output = output[:MAX_OUTPUT]
-        error = f"the output was cut after {MAX_OUTPUT} characters. {error}".strip()
-    return {"id": request_id, "exit": code, "outcome": OUTCOMES[code], "output": output,
-            "error": error[:2000], "finished": round(time.time(), 3)}
+    shown = cut(output, MAX_OUTPUT)
+    if shown != output:
+        error = f"the output was cut, so its last line may be incomplete\n{error}".strip()
+    return {"id": request_id, "exit": code, "outcome": OUTCOMES[code], "output": shown,
+            "error": cut(error, MAX_ERROR), "finished": round(time.time(), 3), "replayed": False}
 
 
 def claim_all(resources, owner, ttl):
     """Take every claim under one identity, or release the ones already taken."""
-    for i, r in enumerate(resources):
-        ok, info = claim.take(r, owner, ttl)
-        if not ok:
-            error = f"refused: {r} is held by {info}"
-            for taken in resources[:i]:
-                try:
-                    claim.release(taken, owner)
-                except claim.Error as e:
-                    error += f"\nrelease failed, {taken} will expire: {e}"
-            return 1, "", error
-    return 0, owner, ""
+    tried = []
+    try:
+        for r in resources:
+            tried.append(r)      # release it even if the outcome is unknown
+            ok, info = claim.take(r, owner, ttl)
+            if not ok:
+                tried.pop()
+                code, error = 1, f"refused: {r} is held by {info}"
+                break
+        else:
+            return 0, owner, ""
+    except Exception as e:
+        code, error = 2, f"error: {e}"
+    claim.stop_at = time.time() + 30
+    left = []
+    for r in tried:
+        try:
+            claim.release(r, owner)
+        except Exception:
+            left.append(r)
+    if left:
+        error = f"may still be held under {owner}: {', '.join(left)}\n{error}"
+    return code, owner if left or code == 2 else "", error
 
 
 def publish(commit, resources, owner, ttl):
     """Publish a commit from a temporary worktree whose files are never written."""
     try:
         claim.git("fetch", "-q", "--no-write-fetch-head", claim.REMOTE, commit)
-        if claim.git("rev-parse", "--verify", commit + "^{commit}") != commit:
-            return 1, "", "refused: the requested object is not a commit"
     except claim.Error as e:
-        return 1, "", f"refused: the commit could not be fetched: {e}"
+        if "not our ref" in str(e):      # the remote answered that it lacks the commit
+            return 1, "", "refused: the remote doesn't have that commit"
+        raise
+    if claim.git("cat-file", "-t", commit) != "commit":
+        return 1, "", "refused: the requested object is not a commit"
     home = os.getcwd()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         claim.git("worktree", "prune")   # forget the worktrees of earlier requests
@@ -177,40 +201,38 @@ def perform(request, owner):
     return (1, "", "refused: this identity doesn't hold " + ", ".join(lost)) if lost else (0, "", "")
 
 
-def record(request, result, *parent):
-    """Create a commit that holds a request and its result."""
-    # Without the nonce, two runs could create the same commit and both think they own the id.
-    body = json.dumps({"request": request, "result": result, "nonce": uuid.uuid4().hex})
+def record(result, *parent):
+    """Create a commit that holds a result."""
+    # Without the nonce, two runs could create the same commit and both think they own the key.
+    body = json.dumps({"result": result, "nonce": uuid.uuid4().hex})
     return claim.git("-c", "user.name=broker", "-c", "user.email=broker@localhost",
                      "commit-tree", *parent, "-m", body, claim.git("mktree"))
 
 
-def replay(request, ref):
-    """The recorded result of an id that was used before."""
+def replay(request_id, ref):
+    """The recorded result of an earlier run of the same job."""
     try:
-        earlier = claim.read(ref, claim.remote_refs(ref)[ref])
-        if earlier["request"] == request:
-            return earlier["result"]
+        result = claim.read(ref, claim.remote_refs(ref)[ref])["result"]
     except Exception as e:
-        return make_result(request["id"], 2, "", "this id was used before, but its result "
-                           f"can't be read. Send the same request again: {e}")
-    return make_result(request["id"], 3, "", "this id was already used for a different request")
+        result = make_result(request_id, 2, "", "an earlier run handled this request, but its "
+                             f"result can't be read: {e}")
+    return {**result, "replayed": True}
 
 
-def handle(request):
-    ref, owner, attempted = RECORDS + request["id"], request.get("identity"), ""
+def handle(request, key):
+    ref, owner, attempted = RECORDS + key, request.get("identity"), ""
     if request["action"] == "claim":
         owner = attempted = claim.identity(request["name"])
     claim.stop_at = time.time() + DEADLINE
     try:
-        started = record(request, make_result(
+        started = record(make_result(
             request["id"], 2, attempted, "an earlier run started this request and hasn't "
             "stored a result. It is still running or was interrupted"))
         if not claim.swap(ref, "", started):
-            return replay(request, ref)
+            return replay(request["id"], ref)
     except Exception as e:
         return make_result(request["id"], 2, attempted, "this run couldn't record the request, "
-                           f"so it didn't start the action. Send the same request again: {e}")
+                           f"so it didn't start the action: {e}")
     try:
         code, output, error = perform(request, owner)
     except Exception as e:     # the action may have changed the remote
@@ -218,24 +240,27 @@ def handle(request):
     result = make_result(request["id"], code, output, error)
     claim.stop_at = time.time() + 30
     try:
-        if not claim.swap(ref, started, record(request, result, "-p", started)):
+        if not claim.swap(ref, started, record(result, "-p", started)):
             raise claim.Error("the record was changed")
     except Exception as e:
-        result["error"] += f"\nthe result was not stored, so a repeat will report unknown: {e}"
+        result["error"] = cut(result["error"] + "\nthe result was not stored, so running this "
+                              f"job again will report unknown: {e}", MAX_ERROR)
     return result
 
 
 def main():
-    request_id = None
+    request_id, key = None, os.environ.get("REQUEST_KEY", "")
     try:
         request = parse(sys.stdin.buffer.read(MAX_BYTES + 1))
         if matches(PATTERNS["id"], request.get("id")):
             request_id = request["id"]
         validate(request)
+        if not matches(r"[0-9]{1,20}", key):
+            raise Invalid("the workflow must set REQUEST_KEY to 1 to 20 digits")
     except Invalid as e:
         result = make_result(request_id, 3, "", f"invalid: {e}")
     else:
-        result = handle(request)
+        result = handle(request, key)
     print(json.dumps(result))
 
 
