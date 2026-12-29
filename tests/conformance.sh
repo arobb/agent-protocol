@@ -28,9 +28,10 @@ for i in $(seq 8); do git clone -q "$REMOTE" "c$i" 2>/dev/null || exit 2; done
 bad=0
 for n in $(seq 5); do
   pids=()
-  for i in $(seq 8); do (cd "c$i" && as "a$i" claim "race-$id-$n" >/dev/null; echo $? > "$W/rc$i") & pids+=($!); done
+  for i in $(seq 8); do (cd "c$i" && as "a$i" claim "race-$id-$n" > "$W/id$i"; echo $? > "$W/rc$i") & pids+=($!); done
   wait "${pids[@]}"
   [ "$(cat "$W"/rc* | sort | uniq -c | tr -s ' \n' ' ')" = " 1 0 7 1 " ] || bad=$((bad + 1))
+  (cd c1 && as "$(cat "$W"/id*)" release "race-$id-$n")
 done
 expect "8 agents, one winner, no errors, 5 rounds" $bad 0
 
