@@ -93,6 +93,7 @@ with "$X" lose-reply $CLAIM_CMD renew "$A"; expect "renew succeeds when only the
 commit "reply $id"
 with "$X" lose-reply $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null; expect "publish succeeds when only the reply is lost" $? 0
 [ "$(tip)" = "$(git rev-parse HEAD)" ]; expect "and main has the commit" $? 0
+with "$X" drop $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null; expect "publishing the same commit again is a separate operation" $? 2
 commit "drop $id"; was=$(tip)
 with "$X" drop $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null; expect "a dropped publish is an unknown outcome" $? 2
 [ "$(tip)" = "$was" ]; expect "and main does not change" $? 0
@@ -101,9 +102,17 @@ with x drop $CLAIM_CMD claim "$A" >/dev/null; expect "a dropped acquire is an un
 X=$(as x claim "$A"); expect "and the resource is still free" $? 0
 with "$X" drop $CLAIM_CMD renew "$A"; expect "a dropped renew is an unknown outcome" $? 2
 
+as "$X" release "$A"
+X=$(with x cut-off $CLAIM_CMD claim "$A"); expect "acquire reports an unknown outcome when it can't read the result" $? 2
+as "$X" check "$A"; expect "and prints the identity that it tried" $? 0
+
 printf '#!/bin/sh\nsleep %s\n' "$((TTL + 1))" > "$W/wait"; chmod +x "$W/wait"
 with x before "$W/wait" $CLAIM_CMD claim "$B" --ttl "$short" >/dev/null
 expect "acquire doesn't report success after its own expiry" "$(one_of $? "1 2")" yes
+commit "short $id"
+with "$X" before "$W/wait" $CLAIM_CMD publish --branch "$BRANCH" "$A" --ttl "$short" >/dev/null
+expect "publish doesn't report success after its new expiry" "$(one_of $? "1 2")" yes
+as "$X" release "$A"; X=$(as x claim "$A"); git fetch -q origin
 
 # Another agent takes the claim after the backend's own check and before its write
 cat > "$W/takeover" <<'S'
@@ -131,8 +140,7 @@ with "$X" before "$W/takeover-publish" $CLAIM_CMD publish --branch "$BRANCH" "$A
 expect "publish doesn't report another agent's push as its own" "$(one_of $? "1 2")" yes
 as "$(cat "$W/new")" release "$A"
 
-# The backend stops answering while the worker runs and ignores SIGTERM. The claim was
-# taken before the worker's first beat, so it expires within TTL of that beat.
+# The backend stops answering while the worker runs and ignores SIGTERM.
 cat > "$W/worker" <<'S'
 #!/bin/sh
 trap "" TERM
@@ -141,7 +149,8 @@ S
 chmod +x "$W/worker"
 with x hang "$W/hang" $CLAIM_CMD run "$A" --ttl "$short" -- "$W/worker" & pid=$!
 sleep "$((TTL + 4))"
-awk -v ttl="$TTL" 'NR == 1 {first = $1} {last = $1} END {exit !(NR > 1 && last < first + ttl)}' "$W/beats"
-expect "a worker stops within its claim's lifetime when renewal hangs" $? 0
+expires=$(as x list | awk -F '\t' -v a="$A" '$1 == a {print $3}')
+tail -n 1 "$W/beats" | awk -v e="$expires" '{exit !(e != "" && $1 < e)}'
+expect "a worker stops before its claim's recorded expiry when renewal hangs" $? 0
 rm -f "$W/hang"; wait $pid
 exit $failed

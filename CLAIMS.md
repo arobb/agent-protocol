@@ -10,16 +10,16 @@ A claim gives one agent the exclusive right to work on a task or file for a limi
 | renew | The identity's claim is live | The same claim with a later expiry |
 | check | The identity's claim is live | No change |
 | release | The identity owns the current claim | The resource is free |
-| list | The backend can be reached | Every claim, with its owner and expiry |
+| list | The backend can be reached | One line per claim with the resource, owner and expiry in Unix time, separated by tabs |
 | publish | Every claim that the identity needs is live, and the new commit contains the current target branch | The target branch and the claims change together, or neither changes |
 
 ## Rules
 
 1. When agents race for a resource, the backend gives the claim to exactly one of them.
 2. Renewing never acquires. A lost or expired claim needs a new acquisition.
-3. An old identity can't renew, release or publish after another agent takes the claim. The backend must enforce this in the write itself, because a separate check leaves a gap.
+3. Each publish is its own operation, even when it pushes the same commit again. A publish never reports an earlier publish, or another agent's, as its own success. An old identity can't renew, release or publish after another agent takes the claim. The backend must enforce this in the write itself, because a separate check leaves a gap.
 4. An agent that needs several resources starts work only when it holds all of them, and releases the ones it took if any is refused.
-5. An operation reports success, refusal or an unknown outcome. After an unknown outcome, the agent reads the state again and looks for its own identity before it does anything else.
+5. An operation reports success, refusal or an unknown outcome. After an unknown outcome, the agent reads the state again and looks for its own identity before it does anything else. An acquire with an unknown outcome therefore reports the identity that it tried.
 6. When a backend can't confirm a claim, work stops before the claim expires. No agent falls back to a local or advisory lock.
 
 ## What expiry means

@@ -2,6 +2,7 @@
 # Runs a claim command that uses git, with a fault in its first push.
 #
 #   git_faults.sh lose-reply <command>        the push succeeds, but git reports failure
+#   git_faults.sh cut-off <command>           the push succeeds, then every git call fails
 #   git_faults.sh drop <command>              the push never reaches the remote
 #   git_faults.sh before <script> <command>   the script runs just before the push is sent
 #   git_faults.sh hang <file> <command>       while the file exists, every git call hangs
@@ -14,9 +15,12 @@ cat > "$dir/git" <<'SHIM'
 #!/usr/bin/env bash
 if [ "$FAULT_MODE" = hang ]; then
   while [ -e "$FAULT_ARG" ]; do sleep 0.2; done
+elif [ -e "$FAULT_DIR/cut" ]; then
+  echo "fault: offline" >&2; exit 1
 elif [ "$1" = push ] && mkdir "$FAULT_DIR/used" 2>/dev/null; then
   case $FAULT_MODE in
     lose-reply) "$FAULT_GIT" "$@"; echo "fault: reply lost" >&2; exit 1;;
+    cut-off) "$FAULT_GIT" "$@"; touch "$FAULT_DIR/cut"; echo "fault: reply lost" >&2; exit 1;;
     drop) echo "fault: push dropped" >&2; exit 1;;
     before)
       # The pre-push hook runs after git's own check of the claim, so the remote has to
