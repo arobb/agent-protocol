@@ -62,6 +62,18 @@ jobs:
           done
           git push -q origin ":refs/heads/$branch"
           [ "$works" = 2 ]
+      - name: Run the backend tests against this repository
+        env:
+          REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}
+          BRANCH: conformance-${{ github.run_id }}-${{ github.run_attempt }}
+          TTL: 20
+        run: |
+          git push -q origin "HEAD:refs/heads/$BRANCH"
+          rc=0
+          tests/conformance.sh "$REMOTE" || rc=$?
+          git push -q origin ":refs/heads/$BRANCH"
+          exit $rc
+
   macos:
     runs-on: macos-latest
     timeout-minutes: 10

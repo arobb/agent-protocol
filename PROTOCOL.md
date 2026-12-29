@@ -70,7 +70,7 @@ The harness (the program that runs the agents) runs each task, from first edit t
 claim.py run T-014 path:hw/pcb/main.kicad_pcb -- ./do-task T-014
 ```
 
-`do-task` is the project's script that starts a worker, then a verifier, then runs `claim.py publish` to merge. List a `path:` claim for every unmergeable file the task touches. `claim.py` renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Agents never manage claims themselves.
+`do-task` is the project's script that starts a worker, then a verifier, then runs `claim.py publish` to merge. List a `path:` claim for every unmergeable file the task touches. `claim.py` renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Agents never manage claims themselves. `CLAIMS.md` has the rules that any other claim tool must follow.
 
 1. Pick an `open` task whose dependencies are `done`. If the claim is refused, pick another.
 2. The worker reads the task and the contracts it touches, and other files only as needed.
