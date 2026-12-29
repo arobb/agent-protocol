@@ -5,22 +5,30 @@
 
   claim.py run     T-014 [path:<file> ...] -- <command>
                                        claim all, renew while it runs, release at exit
-  claim.py claim   T-014                take a claim, or renew one you hold
+  claim.py publish T-014 [path:<file> ...] [--branch main]
+                                       push HEAD only if you still hold every claim
+  claim.py claim   T-014                take a claim and print its identity
+  claim.py renew   T-014                extend a claim you hold
   claim.py check   T-014                exit 0 only if you still hold it
   claim.py release T-014
   claim.py list
 
 A resource is any string, such as a task ID, or path:<file> for an unmergeable file.
-Exit codes are 0 for yes, 1 for no (someone else has it, or you lost it) and
-2 for an error.
+Exit codes are 0 for yes, 1 for no (someone else has it, you lost it, or the branch
+has commits that HEAD lacks) and 2 for an error, where the outcome may be unknown.
 `run` returns the command's own exit code, or 1 if a claim was refused or lost.
-The command must cover the whole task through merge, because claims end when it does.
+The command must cover the whole task through publish, because claims end when it does.
+
+Every acquisition gets a new identity, so an old holder can't act on a later claim.
+`run` passes the identity to its command as AGENT_ID. `claim` prints it, and you set
+AGENT_ID to it for renew, check, release and publish.
 
 Each claim is one ref on the remote. Every write says which value it expects to
 replace (--force-with-lease), so when agents race, the remote accepts only one.
-claim.py never changes main. Expiry compares clocks, so keep machines in sync.
+`publish` updates the branch and the claims in one atomic push, so a lost claim
+rejects the whole push. Expiry compares clocks, so keep machines in sync.
 
-Environment: AGENT_ID (required except for run and list; must be unique),
+Environment: AGENT_ID (a name for claim and run, the claim's identity elsewhere),
 CLAIM_REMOTE (origin), CLAIM_PREFIX (refs/claims/).
 """
 import argparse
@@ -95,17 +103,87 @@ def held_by(claim, owner):
     return bool(claim) and claim["owner"] == owner and claim["expires"] > time.time()
 
 
-def take(resource, owner, ttl):
-    """Claim or renew. Returns (True, expiry) or (False, who has it)."""
-    sha, claim = current(resource)
-    if claim and claim["owner"] != owner and claim["expires"] > time.time():
-        return False, claim["owner"]
+def new_claim(resource, owner, ttl):
+    """Create a claim commit. Returns (commit id, expiry)."""
     expires = time.time() + ttl
     body = json.dumps({"resource": resource, "owner": owner,
                        "expires": expires, "nonce": uuid.uuid4().hex})
-    commit = git("-c", "user.name=claims", "-c", "user.email=claims@localhost",
-                 "commit-tree", "-m", body, git("mktree"))
-    return (True, expires) if swap(ref_for(resource), sha, commit) else (False, "another agent")
+    return git("-c", "user.name=claims", "-c", "user.email=claims@localhost",
+               "commit-tree", "-m", body, git("mktree")), expires
+
+
+def identity(name):
+    return f"{name or 'agent'}-{uuid.uuid4().hex[:12]}"
+
+
+def take(resource, owner, ttl):
+    """Acquire an unclaimed or expired resource. Returns (ok, who has it)."""
+    sha, claim = current(resource)
+    if claim and claim["expires"] > time.time():
+        return False, claim["owner"]
+    ok = swap(ref_for(resource), sha, new_claim(resource, owner, ttl)[0])
+    return ok, owner if ok else "another agent"
+
+
+def renew(resource, owner, ttl):
+    """Extend a live claim. False if it was lost or expired. Never acquires."""
+    for _ in range(3):   # a publish by the same owner can change the ref first
+        sha, claim = current(resource)
+        if not held_by(claim, owner):
+            return False
+        if swap(ref_for(resource), sha, new_claim(resource, owner, ttl)[0]):
+            return True
+    raise Error(f"{resource} kept changing during renewal")
+
+
+def contains(new, old):
+    """True if commit new includes commit old."""
+    p = subprocess.run(["git", "merge-base", "--is-ancestor", old, new],
+                       capture_output=True, text=True)
+    if p.returncode > 1:
+        raise Error(f"git merge-base: {p.stderr.strip()}")
+    return p.returncode == 0
+
+
+def branch_tip(target):
+    tip = remote_refs(target).get(target, "")
+    if tip:
+        git("fetch", "-q", "--no-write-fetch-head", REMOTE, target)
+    return tip
+
+
+def publish(resources, owner, ttl, branch):
+    """Push HEAD to branch and renew every claim, or change nothing.
+
+    Returns (True, commit) or (False, reason).
+    """
+    head, target = git("rev-parse", "HEAD"), f"refs/heads/{branch}"
+    for _ in range(3):   # a renewal by the same owner can change a ref first
+        leases, updates, before, after = [], [], {}, {}
+        for r in resources:
+            sha, claim = current(r)
+            if not held_by(claim, owner):
+                return False, f"lost claim on {r}"
+            ref = ref_for(r)
+            before[ref], after[ref] = sha, new_claim(r, owner, ttl)[0]
+            leases.append(f"--force-with-lease={ref}:{sha}")
+            updates.append(f"{after[ref]}:{ref}")
+        tip = branch_tip(target)
+        if tip and not contains(head, tip):
+            return False, f"{branch} has commits that HEAD lacks"
+        try:
+            git("push", "-q", "--atomic", *leases, REMOTE, f"{head}:{target}", *updates)
+            return True, head
+        except Error:
+            now = branch_tip(target)
+            if now and now != tip and contains(now, head):
+                return True, head        # the push succeeded, but the reply was lost
+            refs = {ref: remote_refs(ref).get(ref, "") for ref in before}
+            if refs == after:
+                return True, head
+            if now == tip and refs == before:
+                raise                    # nothing changed, so this was a real failure
+    return False, "the branch or claims kept changing"
 
 
 def release(resource, owner):
@@ -134,9 +212,9 @@ def release_all(resources, owner):
 
 
 def renew_all(resources, owner, ttl):
-    """Renew claims that are still ours. Never quietly take one back."""
+    """Renew every claim. False if any was lost."""
     for r in resources:
-        if not held_by(current(r)[1], owner) or not take(r, owner, ttl)[0]:
+        if not renew(r, owner, ttl):
             print(f"lost claim on {r}, stopping", file=sys.stderr)
             return False
     return True
@@ -179,9 +257,10 @@ def run(resources, owner, ttl, command):
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("action", choices=["run", "claim", "check", "release", "list"])
+    p.add_argument("action", choices=["run", "publish", "claim", "renew", "check", "release", "list"])
     p.add_argument("resource", nargs="*")
     p.add_argument("--ttl", type=float, default=30, help="minutes (default 30)")
+    p.add_argument("--branch", default="main", help="where publish pushes (default main)")
     argv = sys.argv[1:]
     command = []
     if "--" in argv:
@@ -199,21 +278,27 @@ def main():
         return 0
     if not a.resource:
         p.error("a resource is required")
+    resources = list(dict.fromkeys(a.resource))
     if a.action == "run":
         if not command:
             p.error("run needs a command after --")
-        # The suffix keeps two runs apart even if they share an AGENT_ID.
-        return run(a.resource, f"{owner or 'agent'}-{uuid.uuid4().hex[:8]}", ttl, command)
-    if not owner:
-        p.error("set AGENT_ID")
-    if len(a.resource) > 1:
-        p.error("only run takes several resources")
-    resource = a.resource[0]
+        return run(resources, identity(owner), ttl, command)
+    if a.action != "publish" and len(resources) > 1:
+        p.error("only run and publish take several resources")
+    resource = resources[0]
     if a.action == "claim":
-        ok, info = take(resource, owner, ttl)
-        if not ok:
-            print(f"refused: held by {info}", file=sys.stderr)
+        ok, info = take(resource, identity(owner), ttl)
+        print(info if ok else f"refused: held by {info}", file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
+    if not owner:
+        p.error("set AGENT_ID to the identity that claim printed")
+    if a.action == "publish":
+        ok, info = publish(resources, owner, ttl, a.branch)
+        print(f"published {info}" if ok else f"refused: {info}",
+              file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if a.action == "renew":
+        return 0 if renew(resource, owner, ttl) else 1
     if a.action == "check":
         return 0 if held_by(current(resource)[1], owner) else 1
     return 0 if release(resource, owner) else 1

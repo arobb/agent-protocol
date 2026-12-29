@@ -19,7 +19,7 @@ for i in $(seq 16); do git clone -q origin.git "c$i" 2>/dev/null; done
 bad=0
 for n in $(seq 10); do
   pids=()
-  for i in $(seq 16); do (cd "c$i" && as "a$i" claim "race-$n"; echo $? > "$W/rc$i") & pids+=($!); done
+  for i in $(seq 16); do (cd "c$i" && as "a$i" claim "race-$n" >/dev/null; echo $? > "$W/rc$i") & pids+=($!); done
   wait "${pids[@]}"
   [ "$(cat "$W"/rc* | sort | uniq -c | tr -s ' \n' ' ')" = " 1 0 15 1 " ] || bad=$((bad + 1))
 done
@@ -27,54 +27,126 @@ expect "16 agents, one winner, no errors, 10 rounds" $bad 0
 
 cd c1 || exit 2
 # Basics
-as x claim T; expect "claim" $? 0
-as x check T; expect "holder passes check" $? 0
+X=$(as x claim T); expect "claim" $? 0
+as "$X" check T; expect "holder passes check" $? 0
+as x claim T; expect "the same name can't claim twice" $? 1
+as x check T; expect "a name alone doesn't pass check" $? 1
 as y check T; expect "other agent fails check" $? 1
-as y claim T; expect "other agent is refused" $? 1
 as y release T; expect "other agent can't release" $? 1
-as x claim T; expect "holder can renew" $? 0
-as x release T; expect "release" $? 0
+as "$X" renew T; expect "holder can renew" $? 0
+as "$X" release T; expect "release" $? 0
+as "$X" renew T; expect "a released claim can't be renewed" $? 1
 
 # Expiry
-as x claim T --ttl 0.03; sleep 2.5
-as x check T; expect "expired claim fails check" $? 1
-as y claim T; expect "expired claim can be taken over" $? 0
-as x release T; expect "old holder can't release the new claim" $? 1
-as y release T
+X=$(as x claim T --ttl 0.03); sleep 2.5
+as "$X" check T; expect "expired claim fails check" $? 1
+as "$X" renew T; expect "expired claim can't be renewed" $? 1
+Y=$(as x claim T); expect "expired claim can be taken over" $? 0
+as "$X" renew T; expect "old identity can't renew the new claim" $? 1
+as "$X" release T; expect "old identity can't release the new claim" $? 1
+as "$Y" release T
+
+# A claim that changes between renewal's read and its write
+python3 - <<'PY'; expect "renewal never takes back a lost claim" $? 0
+import os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+real = c.new_claim
+def after(change):
+    """Run change just before the next renewal writes."""
+    def once(*args):
+        c.new_claim = real
+        change()
+        return real(*args)
+    c.new_claim = once
+def drop(): c.swap(c.ref_for("T"), c.current("T")[0], "")
+def cycle(): drop(); c.take("T", "new", 60); c.release("T", "new")
+def taken(): drop(); c.take("T", "new", 60)
+for change in (drop, cycle, taken):
+    assert c.take("T", "old", 60)[0]
+    after(change)
+    assert not c.renew("T", "old", 60), change.__name__
+    claim = c.current("T")[1]
+    assert claim is None or claim["owner"] == "new", change.__name__
+c.release("T", "new")
+c.take("T", "old", 60)
+after(lambda: c.renew("T", "old", 60))
+assert c.renew("T", "old", 60), "a second renewal by the owner should not lose the claim"
+c.release("T", "old")
+PY
+
+# Publish
+commit() { git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$1"; }
+tip() { git ls-remote origin refs/heads/main | cut -f1; }
+commit base; git push -q origin HEAD:refs/heads/main
+X=$(as x claim T); B=$(as x claim path:b); commit one
+as "$X" publish T >/dev/null; expect "holder can publish" $? 0
+[ "$(tip)" = "$(git rev-parse HEAD)" ]; expect "publish moves main" $? 0
+as "$X" check T; expect "publish keeps the claim" $? 0
+commit two; was=$(tip)
+as "$X" publish T path:b; expect "publish needs every claim" $? 1
+as "$X" release T; Y=$(as y claim T)
+as "$X" publish T >/dev/null; expect "old identity can't publish" $? 1
+[ "$(tip)" = "$was" ]; expect "a refused publish leaves main alone" $? 0
+git -C ../c2 fetch -q; git -C ../c2 checkout -q -B main origin/main
+(cd ../c2 && commit other && git push -q origin main 2>/dev/null)
+as "$Y" publish T >/dev/null; expect "publish is refused when main has moved" $? 1
+git fetch -q; git reset -q --hard origin/main; commit three
+as "$Y" publish T >/dev/null; expect "publish works after updating" $? 0
+as "$Y" release T; as "$B" release path:b
+python3 - <<'PY'; expect "publish is refused if the claim is lost just before the push" $? 0
+import os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+real, before = c.contains, c.remote_refs("refs/heads/main")
+c.take("T", "old", 60)
+c.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "stale")
+def steal(*args):
+    c.contains = real
+    c.swap(c.ref_for("T"), c.current("T")[0], "")
+    c.take("T", "new", 60)
+    return real(*args)
+c.contains = steal
+assert not c.publish(["T"], "old", 60, "main")[0]
+assert c.remote_refs("refs/heads/main") == before
+c.release("T", "new")
+PY
+c run T --ttl 0.05 -- sh -c 'sleep 2; python3 "$CLAIM" publish T --ttl 0.05 >/dev/null && sleep 2 && python3 "$CLAIM" check T'
+expect "a command under run can publish while run renews" $? 0
 
 # run
 c run T path:b --ttl 0.05 -- sh -c 'sleep 7; python3 "$CLAIM" check T && python3 "$CLAIM" check path:b && exit 7'
 expect "run renews past expiry and returns the exit code" $? 7
-as y claim T; expect "run releases at exit" $? 0
-as y release T
-as y claim path:b
+Y=$(as y claim T); expect "run releases at exit" $? 0
+as "$Y" release T
+Y=$(as y claim path:b)
 c run T path:b -- true; expect "run is refused if any claim is taken" $? 1
-as z claim T; expect "a refused run keeps nothing" $? 0
-as z release T; as y release path:b
+Z=$(as z claim T); expect "a refused run keeps nothing" $? 0
+as "$Z" release T; as "$Y" release path:b
 
 # Delete a held claim, then let another agent take it
 c run T --ttl 0.1 -- sh -c 'sleep 15; touch "$W/survived"' & pid=$!
 sleep 1.5
 ref=refs/claims/$(python3 -c 'import hashlib; print(hashlib.sha256(b"T").hexdigest()[:20])')
 git push -q origin ":$ref" 2>/dev/null
-as thief claim T
+H=$(as thief claim T)
 wait $pid; expect "run stops when its claim is lost" $? 1
 [ ! -e "$W/survived" ]; expect "the command was stopped too" $? 0
-as thief check T; expect "the new holder is untouched" $? 0
-as thief release T
+as "$H" check T; expect "the new holder is untouched" $? 0
+as "$H" release T
 
 # Crashes
 python3 "$CLAIM" run T --ttl 0.05 -- sleep 20 2>/dev/null & pid=$!
 sleep 1.5; kill -9 $pid; wait $pid 2>/dev/null
 as x claim T; expect "claim survives a crash until it expires" $? 1
 sleep 3.5
-as x claim T; expect "then it can be claimed" $? 0
-as x release T
+X=$(as x claim T); expect "then it can be claimed" $? 0
+as "$X" release T
 python3 "$CLAIM" run T -- sh -c 'sleep 4; touch "$W/orphan"' 2>/dev/null & pid=$!
 sleep 1.5; kill $pid; wait $pid 2>/dev/null
-as x claim T; expect "a normal kill releases the claim" $? 0
+X=$(as x claim T); expect "a normal kill releases the claim" $? 0
 sleep 4; [ ! -e "$W/orphan" ]; expect "and stops the command" $? 0
-as x release T
+as "$X" release T
 
 # Outages
 mv ../origin.git ../gone
@@ -84,5 +156,5 @@ c run T --ttl 0.08 -- sh -c 'mv "$W/origin.git" "$W/gone"; sleep 30'
 expect "run stops before its claim expires in an outage" $? 1
 mv ../gone ../origin.git
 
-CLAIM_PREFIX=refs/heads/claims/ as x claim T; expect "claims can live under refs/heads" $? 0
+CLAIM_PREFIX=refs/heads/claims/ as x claim T >/dev/null; expect "claims can live under refs/heads" $? 0
 exit $failed

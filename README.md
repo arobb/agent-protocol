@@ -4,7 +4,7 @@ This repository holds a small, reusable protocol for several coding agents worki
 
 Every project uses the same `PROTOCOL.md`. After prototyping, each project researches its needs and records its own settings in `PROJECT.md`.
 
-This is version 0.1. The claim tool is tested, but no real project has used the whole protocol yet.
+This is version 0.2. The claim tool is tested, but no real project has used the whole protocol yet.
 
 | File | Purpose |
 |---|---|
@@ -28,6 +28,7 @@ To upgrade, replace the copied files. Replacing them leaves your project-specifi
 
 ```
 claim.py run T-014 -- ./do-task T-014
+claim.py publish T-014    # inside do-task, to merge
 claim.py list
 ```
 
@@ -39,7 +40,7 @@ Claims are refs on the git remote under `refs/claims/`. If your host rejects tho
 tests/test_claim.sh
 ```
 
-The tests take about a minute and cover racing agents, expiry, crashes, lost claims and remote outages against a temporary local repository.
+The tests take about a minute and cover racing agents, expiry, crashes, lost claims, stale publishing and remote outages against a temporary local repository.
 
 ## License
 

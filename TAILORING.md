@@ -1,4 +1,4 @@
-# Tailoring procedure (v0.1)
+# Tailoring procedure (v0.2)
 
 Run this once per project, after a prototype and before parallel work starts.
 The procedure turns the prototype and `PROTOCOL.md` into an approved `PROJECT.md`.
@@ -97,6 +97,7 @@ A rule counts only after a drill has exercised it. The second agent runs these d
 |---|---|
 | Plant a known fault for each gate | The gate fails. It also passes on a known-good input |
 | Two agents claim the same task | Exactly one gets it |
+| Publish with a claim that another agent has taken over | The push is refused and main does not change |
 | Kill a worker mid-task | The claim expires and another worker finishes |
 | Change a contract | Every dependent copy is flagged or regenerated |
 | Block a task on a question | Unrelated work continues |
