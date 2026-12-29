@@ -121,6 +121,17 @@ chmod +x .git/hooks/pre-push
 as "$X" publish T; expect "the remote rejects a claim lost during the push" $? 1
 [ ! -e .git/hooks/pre-push ] && [ "$(tip)" = "$was" ]; expect "and main does not change" $? 0
 as "$(cat "$W/new")" release T; expect "the new holder keeps its claim" $? 0
+
+# A push that is still waiting when the claim expires
+printf '#!/bin/sh\n[ -e "$W/slowpush" ] && sleep 4\nexit 0\n' > .git/hooks/pre-push; chmod +x .git/hooks/pre-push
+for action in renew publish; do
+  X=$(as x claim T --ttl 0.05); was=$(tip); ref=$(git ls-remote origin "$K")
+  touch "$W/slowpush"; as "$X" $action T --ttl 1 >/dev/null; rc=$?; rm "$W/slowpush"
+  [ $rc != 0 ] && [ "$(tip)" = "$was" ] && [ "$(git ls-remote origin "$K")" = "$ref" ]
+  expect "$action gives up when its claim expires during the push" $? 0
+  as "$X" release T
+done
+rm .git/hooks/pre-push
 c run T --ttl 0.05 -- sh -c 'sleep 2; python3 "$CLAIM" publish T --ttl 0.05 >/dev/null && sleep 2 && python3 "$CLAIM" check T'
 expect "a command under run can publish while run renews" $? 0
 

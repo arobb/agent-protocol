@@ -28,6 +28,10 @@ replace (--force-with-lease), so when agents race, the remote accepts only one.
 `publish` updates the branch and the claims in one atomic push, so a lost claim
 rejects the whole push. Expiry compares clocks, so keep machines in sync.
 
+`renew` and `publish` stop their push when the claim expires. A push that has already
+reached the remote can still finish after that, but only if no other agent has taken
+the claim, because the remote compares the claim's value and not its expiry time.
+
 `run` stops its command before the claims expire if it can't renew them. If `run`
 itself is killed with SIGKILL, its command keeps going, but can't publish once another
 agent has taken the claim.
@@ -63,8 +67,9 @@ def kill_group(p, sig):
         pass
 
 
-def git(*args, stdin=""):
-    limit = min(60, stop_at - time.time())
+def git(*args, stdin="", until=float("inf")):
+    """Run git. Give up at `until`, or after 60 seconds."""
+    limit = min(60, stop_at - time.time(), until - time.time())
     if limit <= 0:
         raise Error(f"no time left for git {args[0]}")
     p = subprocess.Popen(["git", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -97,13 +102,14 @@ def read(ref, sha):
     return json.loads(git("log", "-1", "--format=%B", sha))
 
 
-def swap(ref, old, new):
+def swap(ref, old, new, until=float("inf")):
     """Replace old with new on the remote. False if someone else got there first.
 
     An empty old means the ref must not exist. An empty new deletes it.
     """
     try:
-        git("push", "-q", f"--force-with-lease={ref}:{old}", REMOTE, f"{new}:{ref}")
+        git("push", "-q", f"--force-with-lease={ref}:{old}", REMOTE, f"{new}:{ref}",
+            until=until)
         return True
     except Error:
         now = remote_refs(ref).get(ref, "")
@@ -153,7 +159,8 @@ def renew(resource, owner, ttl):
         sha, claim = current(resource)
         if not held_by(claim, owner):
             return False
-        if swap(ref_for(resource), sha, new_claim(resource, owner, ttl)[0]):
+        new = new_claim(resource, owner, ttl)[0]
+        if swap(ref_for(resource), sha, new, until=claim["expires"]):
             return True
     raise Error(f"{resource} kept changing during renewal")
 
@@ -181,20 +188,22 @@ def publish(resources, owner, ttl, branch):
     """
     head, target = git("rev-parse", "HEAD"), f"refs/heads/{branch}"
     for _ in range(3):   # a renewal by the same owner can change a ref first
-        leases, updates, before, after = [], [], {}, {}
+        leases, updates, before, after, until = [], [], {}, {}, float("inf")
         for r in resources:
             sha, claim = current(r)
             if not held_by(claim, owner):
                 return False, f"lost claim on {r}"
             ref = ref_for(r)
             before[ref], after[ref] = sha, new_claim(r, owner, ttl)[0]
+            until = min(until, claim["expires"])
             leases.append(f"--force-with-lease={ref}:{sha}")
             updates.append(f"{after[ref]}:{ref}")
         tip = branch_tip(target)
         if tip and not contains(head, tip):
             return False, f"{branch} has commits that HEAD lacks"
         try:
-            git("push", "-q", "--atomic", *leases, REMOTE, f"{head}:{target}", *updates)
+            git("push", "-q", "--atomic", *leases, REMOTE, f"{head}:{target}", *updates,
+                until=until)
             return True, head
         except Error:
             now = branch_tip(target)
