@@ -68,13 +68,14 @@ def kill_group(p, sig):
         pass
 
 
-def git(*args, stdin="", until=float("inf")):
-    """Run git. Give up at `until`, or after 60 seconds."""
-    limit = min(60, stop_at - time.time(), until - time.time())
+def git(*args, stdin="", until=float("inf"), limit=60, env=None):
+    """Run git, with env added to the environment. Give up at `until`, or after `limit` seconds."""
+    limit = min(limit, stop_at - time.time(), until - time.time())
     if limit <= 0:
         raise Error(f"no time left for git {args[0]}")
     p = subprocess.Popen(["git", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, text=True, start_new_session=True)
+                         stderr=subprocess.PIPE, text=True, errors="surrogateescape",
+                         start_new_session=True, env={**os.environ, **(env or {})})
     try:
         out, err = p.communicate(stdin, timeout=limit)
     except BaseException as e:   # also stop git's helpers, which can hold the pipes open
@@ -189,12 +190,15 @@ def branch_tip(target):
     return tip
 
 
-def publish(resources, owner, ttl, branch):
+def publish(resources, owner, ttl, branch, commit=None, ref=None):
     """Push HEAD to branch and renew every claim, or change nothing.
 
-    Returns (True, commit) or (False, reason).
+    commit replaces HEAD, and an empty commit deletes the target. ref is a full ref name
+    that replaces the branch, which is then used only in messages. If ttl is None, each
+    claim keeps its expiry. Returns (True, commit) or (False, reason).
     """
-    head, target = git("rev-parse", "HEAD"), f"refs/heads/{branch}"
+    head = git("rev-parse", "HEAD") if commit is None else commit
+    target = ref or f"refs/heads/{branch}"
     operation = uuid.uuid4().hex     # shows later whether this push succeeded
     for _ in range(3):   # a renewal by the same owner can change a ref first
         leases, updates, before = [], [], {}
@@ -205,13 +209,14 @@ def publish(resources, owner, ttl, branch):
                 return False, f"lost claim on {r}"
             ref = ref_for(r)
             before[ref] = sha
-            new, expires = new_claim(r, owner, ttl, operation)
+            new, expires = new_claim(
+                r, owner, claim["expires"] - time.time() if ttl is None else ttl, operation)
             until = min(until, claim["expires"], expires)
             renewed = min(renewed, expires)
             leases.append(f"--force-with-lease={ref}:{sha}")
             updates.append(f"{new}:{ref}")
         tip = branch_tip(target)
-        if tip and not contains(head, tip):
+        if tip and head and not contains(head, tip):
             return False, f"{branch} has commits that HEAD lacks"
         try:
             git("push", "-q", "--atomic", *leases, REMOTE, f"{head}:{target}", *updates,
@@ -222,7 +227,7 @@ def publish(resources, owner, ttl, branch):
             # The push changes everything or nothing, so one claim shows that it succeeded.
             if not any(m and c["published"] == operation for m, (_, c) in zip(mine, claims)):
                 now = branch_tip(target)
-                if not all(mine) and now and contains(now, head):
+                if not all(mine) and now and head and contains(now, head):
                     raise Error(f"lost a claim, and {branch} already contains HEAD, "
                                 "so another agent may have published it")
                 if now == tip and [sha for sha, _ in claims] == list(before.values()):
