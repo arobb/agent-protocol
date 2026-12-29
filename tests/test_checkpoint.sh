@@ -255,6 +255,19 @@ git checkout -q -f main; git sparse-checkout set --no-cone /kept; mkdir outside;
 id=$(cp_as "$Y" save T --meta "$W/meta.json"); [ $? = 0 ] && [ "$(git show "$id:outside/new" "$id:script")" = "$(printf 'o\nchanged')" ] && [ "$(git show "$id:renamed" | wc -l)" -eq 3 ]
 expect "save includes changes outside a sparse checkout, and keeps files that aren't checked out" $? 0
 
+# A git that fails, but leaves a helper writing to the scratch repository
+mkdir "$W/lag"; cat > "$W/lag/git" <<S
+#!/bin/sh
+case " \$* " in *" fetch "*)
+  (i=0; while [ \$i -lt 300 ]; do i=\$((i + 1)); mkdir -p "\$2/objects/pack"; : > "\$2/objects/pack/tmp_\$i"; done) >/dev/null 2>&1 &
+  echo "fetch failed" >&2; exit 1;;
+esac
+exec "$(command -v git)" "\$@"
+S
+chmod +x "$W/lag/git"
+bad=0; for i in 1 2 3 4 5; do PATH="$W/lag:$PATH" cp_as - verify T "$id" >/dev/null; grep -q "Directory not empty" "$W/err" && bad=$((bad + 1)); done
+expect "a git helper that outlives git doesn't hide the result" $bad 0
+
 mkdir "$W/tools"; cp "$CLAIM" "$CP" "$W/tools"
 env -u PYTHONDONTWRITEBYTECODE python3 "$W/tools/checkpoint.py" list T >/dev/null 2>&1
 [ "$(ls "$W/tools" | wc -l)" -eq 2 ]; expect "the tool leaves no cache folder beside itself" $? 0
