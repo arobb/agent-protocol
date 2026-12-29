@@ -73,8 +73,6 @@ jobs:
           tests/conformance.sh "$REMOTE" || rc=$?
           git push -q origin ":refs/heads/$BRANCH"
           exit $rc
-      - name: Remove expired claims left by an earlier test run
-        run: git push origin :refs/claims/4c3bcf0c129628d7585a :refs/claims/8ad0ab08aeb6533427b1 :refs/claims/c85a5cd239c2c07929cb :refs/claims/d0a6239a898ca43a79be :refs/claims/dcdb5a29ddc37abb3416
 
   macos:
     runs-on: macos-latest
