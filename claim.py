@@ -11,7 +11,7 @@
   claim.py renew   T-014                extend a claim you hold
   claim.py check   T-014                exit 0 only if you still hold it
   claim.py release T-014
-  claim.py list
+  claim.py list                         show resource, owner, expiry (Unix time) and time left
 
 A resource is any string, such as a task ID, or path:<file> for an unmergeable file.
 Exit codes are 0 for yes, 1 for no (someone else has it, you lost it, or the branch
@@ -21,7 +21,8 @@ The command must cover the whole task through publish, because claims end when i
 
 Every acquisition gets a new identity, so an old holder can't act on a later claim.
 `run` passes the identity to its command as AGENT_ID. `claim` prints it, and you set
-AGENT_ID to it for renew, check, release and publish.
+AGENT_ID to it for renew, check, release and publish. If `claim` exits with 2, it prints
+the identity it tried, so that `check` can show whether the claim exists.
 
 Each claim is one ref on the remote. Every write says which value it expects to
 replace (--force-with-lease), so when agents race, the remote accepts only one.
@@ -134,7 +135,7 @@ def held_by(claim, owner):
 def new_claim(resource, owner, ttl, published=None):
     """Create a claim commit. Returns (commit id, expiry).
 
-    published is the last commit that this owner published under the claim.
+    published identifies the last publish operation that changed this claim.
     """
     expires = time.time() + ttl
     body = json.dumps({"resource": resource, "owner": owner, "expires": expires,
@@ -166,7 +167,7 @@ def renew(resource, owner, ttl):
         sha, claim = current(resource)
         if not held_by(claim, owner):
             return False
-        new, expires = new_claim(resource, owner, ttl, claim.get("published"))
+        new, expires = new_claim(resource, owner, ttl, claim["published"])
         if swap(ref_for(resource), sha, new, until=min(claim["expires"], expires)):
             return time.time() < expires
     raise Error(f"{resource} kept changing during renewal")
@@ -194,15 +195,19 @@ def publish(resources, owner, ttl, branch):
     Returns (True, commit) or (False, reason).
     """
     head, target = git("rev-parse", "HEAD"), f"refs/heads/{branch}"
+    operation = uuid.uuid4().hex     # shows later whether this push succeeded
     for _ in range(3):   # a renewal by the same owner can change a ref first
-        leases, updates, before, until = [], [], {}, float("inf")
+        leases, updates, before = [], [], {}
+        until = renewed = float("inf")
         for r in resources:
             sha, claim = current(r)
             if not held_by(claim, owner):
                 return False, f"lost claim on {r}"
             ref = ref_for(r)
-            before[ref], new = sha, new_claim(r, owner, ttl, head)[0]
-            until = min(until, claim["expires"])
+            before[ref] = sha
+            new, expires = new_claim(r, owner, ttl, operation)
+            until = min(until, claim["expires"], expires)
+            renewed = min(renewed, expires)
             leases.append(f"--force-with-lease={ref}:{sha}")
             updates.append(f"{new}:{ref}")
         tip = branch_tip(target)
@@ -211,19 +216,21 @@ def publish(resources, owner, ttl, branch):
         try:
             git("push", "-q", "--atomic", *leases, REMOTE, f"{head}:{target}", *updates,
                 until=until)
-            return True, head
         except Error:
             claims = [current(r) for r in resources]
-            mine = [c and c["owner"] == owner for _, c in claims]
+            mine = [bool(c) and c["owner"] == owner for _, c in claims]
             # The push changes everything or nothing, so one claim shows that it succeeded.
-            if any(m and c.get("published") == head for m, (_, c) in zip(mine, claims)):
-                return True, head        # the push succeeded, but the reply was lost
-            now = branch_tip(target)
-            if not all(mine) and now and contains(now, head):
-                raise Error(f"lost a claim, and {branch} already contains HEAD, "
-                            "so another agent may have published it")
-            if now == tip and [sha for sha, _ in claims] == list(before.values()):
-                raise                    # nothing changed, so this was a real failure
+            if not any(m and c["published"] == operation for m, (_, c) in zip(mine, claims)):
+                now = branch_tip(target)
+                if not all(mine) and now and contains(now, head):
+                    raise Error(f"lost a claim, and {branch} already contains HEAD, "
+                                "so another agent may have published it")
+                if now == tip and [sha for sha, _ in claims] == list(before.values()):
+                    raise                # nothing changed, so this was a real failure
+                continue
+        if time.time() >= renewed:
+            raise Error(f"published {head}, but the claims have expired")
+        return True, head
     return False, "the branch or claims kept changing"
 
 
@@ -269,11 +276,12 @@ def run(resources, owner, ttl, command):
     try:
         stop_at = time.time() + ttl - margin
         for r in resources:      # take all or none without waiting, to avoid deadlock
+            taken.append(r)      # release it even if the outcome is unknown
             ok, info = take(r, owner, ttl)
             if not ok:
+                taken.pop()
                 print(f"refused: {r} is held by {info}", file=sys.stderr)
                 return 1
-            taken.append(r)
         child = subprocess.Popen(command, start_new_session=True,
                                  env={**os.environ, "AGENT_ID": owner})
         while True:
@@ -317,7 +325,7 @@ def main():
         for ref, sha in remote_refs(PREFIX + "*").items():
             c = read(ref, sha)
             left = (c["expires"] - time.time()) / 60
-            print(f"{c['resource']}\t{c['owner']}\t"
+            print(f"{c['resource']}\t{c['owner']}\t{c['expires']:.3f}\t"
                   + (f"{left:.0f} min left" if left > 0 else "expired"))
         return 0
     if not a.resource:
@@ -331,7 +339,12 @@ def main():
         p.error("only run and publish take several resources")
     resource = resources[0]
     if a.action == "claim":
-        ok, info = take(resource, identity(owner), ttl)
+        owner = identity(owner)
+        try:
+            ok, info = take(resource, owner, ttl)
+        except Error:
+            print(owner)     # the claim may exist, so the caller needs its identity
+            raise
         print(info if ok else f"refused: held by {info}", file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
     if not owner:

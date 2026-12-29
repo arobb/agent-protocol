@@ -132,6 +132,10 @@ for action in renew publish; do
   as "$X" release T
 done
 touch "$W/slowpush"; as x claim T --ttl 0.03 >/dev/null; expect "claim reports an unknown outcome if it expires during the push" $? 2
+X=$(as x claim T); commit short; was=$(tip)
+as "$X" publish T --ttl 0.03 >/dev/null; expect "publish reports an unknown outcome if its new expiry passes during the push" $? 2
+[ "$(tip)" = "$was" ]; expect "and main does not change" $? 0
+as "$X" release T
 rm "$W/slowpush" .git/hooks/pre-push
 
 # Another agent takes the claim and publishes the same commit during the push
@@ -143,6 +147,30 @@ as "$(cat "$W/new")" check T; expect "and the other agent keeps its claim" $? 0
 as "$(cat "$W/new")" release T
 
 # Pushes that succeed but report failure, with a renewal landing before the reply is checked
+python3 - <<'PY'; expect "claim prints the identity it tried when the outcome is unknown" $? 0
+import contextlib, io, os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+real, os.environ["AGENT_ID"] = c.git, "x"
+def cut(*args, **kw):
+    """Let the first push land, then fail every git call."""
+    if args[0] == "push":
+        real(*args, **kw)
+        c.git = lost
+        raise c.Error("reply lost")
+    return real(*args, **kw)
+def lost(*args, **kw): raise c.Error("offline")
+c.git, sys.argv, out = cut, ["claim.py", "claim", "T"], io.StringIO()
+try:
+    with contextlib.redirect_stdout(out):
+        c.main()
+    sys.exit("claim should have failed")
+except c.Error:
+    c.git = real
+owner = out.getvalue().strip()
+assert owner and c.held_by(c.current("T")[1], owner), repr(owner)
+c.release("T", owner)
+PY
 python3 - <<'PY'; expect "a lost reply is recognised by claim identity" $? 0
 import os, sys
 sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
@@ -164,6 +192,18 @@ lossy(); assert c.take("T", "a", 60)[0]
 lossy(); assert c.renew("T", "a", 60)
 commit(); lossy(); assert c.publish(["T"], "a", 60, "main")[0]
 commit(); lossy(lambda: c.renew("T", "a", 60)); assert c.publish(["T"], "a", 60, "main")[0]
+def drop(*args, **kw):
+    """Fail the next push without sending it."""
+    if args[0] == "push":
+        c.git = real
+        raise c.Error("push dropped")
+    return real(*args, **kw)
+c.git = drop
+try:
+    ok = c.publish(["T"], "a", 60, "main")[0]
+except c.Error:
+    ok = None
+assert ok is None, "publishing the same commit again is a separate operation"
 def stolen(): c.release("T", "a"); c.take("T", "b", 60)
 commit(); lossy(stolen)
 try:
