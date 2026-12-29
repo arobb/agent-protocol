@@ -131,7 +131,48 @@ for action in renew publish; do
   expect "$action gives up when its claim expires during the push" $? 0
   as "$X" release T
 done
-rm .git/hooks/pre-push
+touch "$W/slowpush"; as x claim T --ttl 0.03 >/dev/null; expect "claim reports an unknown outcome if it expires during the push" $? 2
+rm "$W/slowpush" .git/hooks/pre-push
+
+# Another agent takes the claim and publishes the same commit during the push
+X=$(as x claim T); commit same
+printf '#!/bin/sh\nrm "$0"\nexport AGENT_ID=%s\npython3 "$CLAIM" release T\nexport AGENT_ID=$(python3 "$CLAIM" claim T)\necho "$AGENT_ID" > "$W/new"\npython3 "$CLAIM" publish T >/dev/null\n' "$X" > .git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+as "$X" publish T >/dev/null; [ $? != 0 ]; expect "publish doesn't take credit for another agent's push" $? 0
+as "$(cat "$W/new")" check T; expect "and the other agent keeps its claim" $? 0
+as "$(cat "$W/new")" release T
+
+# Pushes that succeed but report failure, with a renewal landing before the reply is checked
+python3 - <<'PY'; expect "a lost reply is recognised by claim identity" $? 0
+import os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+real = c.git
+def lossy(after=lambda: None):
+    """Let the next push land, then report failure."""
+    def git(*args, **kw):
+        out = real(*args, **kw)
+        if args[0] == "push":
+            c.git = real
+            after()
+            raise c.Error("reply lost")
+        return out
+    c.git = git
+def main(): return c.remote_refs("refs/heads/main")["refs/heads/main"]
+def commit(): real("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "lossy")
+lossy(); assert c.take("T", "a", 60)[0]
+lossy(); assert c.renew("T", "a", 60)
+commit(); lossy(); assert c.publish(["T"], "a", 60, "main")[0]
+commit(); lossy(lambda: c.renew("T", "a", 60)); assert c.publish(["T"], "a", 60, "main")[0]
+def stolen(): c.release("T", "a"); c.take("T", "b", 60)
+commit(); lossy(stolen)
+try:
+    ok = c.publish(["T"], "a", 60, "main")[0]
+except c.Error:
+    ok = None
+assert ok is None, "the push landed, but the claim is gone, so the outcome is unknown"
+c.release("T", "b")
+PY
 c run T --ttl 0.05 -- sh -c 'sleep 2; python3 "$CLAIM" publish T --ttl 0.05 >/dev/null && sleep 2 && python3 "$CLAIM" check T'
 expect "a command under run can publish while run renews" $? 0
 
@@ -178,10 +219,18 @@ mv ../gone ../origin.git
 mkdir ../slow
 printf '#!/bin/sh\n[ -e "$W/hang" ] && sleep 60\nexec "%s" "$@"\n' "$(command -v git)" > ../slow/git
 chmod +x ../slow/git
-start=$(date +%s)
-(PATH="$W/slow:$PATH"; c run T --ttl 0.15 -- sh -c 'trap "" TERM; touch "$W/hang"; while :; do date +%s > "$W/alive"; sleep 0.2; done') & pid=$!
-sleep 10; last=$(cat "$W/alive")   # the claim expires after 9 seconds
-[ $((last - start)) -lt 9 ]; expect "a stalled renewal stops the command before expiry" $? 0
+# `now` and the claim's expiry are both in seconds, with fractions.
+now='import time; print(time.time())'
+(PATH="$W/slow:$PATH"; c run T --ttl 0.15 -- sh -c 'trap "" TERM; touch "$W/hang"; while :; do python3 -c "$1" > "$W/beat" && mv "$W/beat" "$W/alive"; sleep 0.1; done' sh "$now") & pid=$!
+sleep 11
+python3 - <<'PY'; expect "a stalled renewal stops the command before the claim's recorded expiry" $? 0
+import os, sys, time
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+last, expires = float(open(os.environ["W"] + "/alive").read()), c.current("T")[1]["expires"]
+print(f"     the command stopped {expires - last:.1f} seconds before expiry", file=sys.stderr)
+sys.exit(not last < expires < time.time())
+PY
 rm "$W/hang"; wait $pid
 
 # A supervisor that dies leaves its command running

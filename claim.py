@@ -131,11 +131,14 @@ def held_by(claim, owner):
     return bool(claim) and claim["owner"] == owner and claim["expires"] > time.time()
 
 
-def new_claim(resource, owner, ttl):
-    """Create a claim commit. Returns (commit id, expiry)."""
+def new_claim(resource, owner, ttl, published=None):
+    """Create a claim commit. Returns (commit id, expiry).
+
+    published is the last commit that this owner published under the claim.
+    """
     expires = time.time() + ttl
-    body = json.dumps({"resource": resource, "owner": owner,
-                       "expires": expires, "nonce": uuid.uuid4().hex})
+    body = json.dumps({"resource": resource, "owner": owner, "expires": expires,
+                       "published": published, "nonce": uuid.uuid4().hex})
     return git("-c", "user.name=claims", "-c", "user.email=claims@localhost",
                "commit-tree", "-m", body, git("mktree")), expires
 
@@ -149,8 +152,12 @@ def take(resource, owner, ttl):
     sha, claim = current(resource)
     if claim and claim["expires"] > time.time():
         return False, claim["owner"]
-    ok = swap(ref_for(resource), sha, new_claim(resource, owner, ttl)[0])
-    return ok, owner if ok else "another agent"
+    new, expires = new_claim(resource, owner, ttl)
+    if not swap(ref_for(resource), sha, new, until=expires):
+        return False, "another agent"
+    if time.time() >= expires:
+        return False, "nobody, because the claim expired before it was confirmed"
+    return True, owner
 
 
 def renew(resource, owner, ttl):
@@ -159,9 +166,9 @@ def renew(resource, owner, ttl):
         sha, claim = current(resource)
         if not held_by(claim, owner):
             return False
-        new = new_claim(resource, owner, ttl)[0]
-        if swap(ref_for(resource), sha, new, until=claim["expires"]):
-            return True
+        new, expires = new_claim(resource, owner, ttl, claim.get("published"))
+        if swap(ref_for(resource), sha, new, until=min(claim["expires"], expires)):
+            return time.time() < expires
     raise Error(f"{resource} kept changing during renewal")
 
 
@@ -188,16 +195,16 @@ def publish(resources, owner, ttl, branch):
     """
     head, target = git("rev-parse", "HEAD"), f"refs/heads/{branch}"
     for _ in range(3):   # a renewal by the same owner can change a ref first
-        leases, updates, before, after, until = [], [], {}, {}, float("inf")
+        leases, updates, before, until = [], [], {}, float("inf")
         for r in resources:
             sha, claim = current(r)
             if not held_by(claim, owner):
                 return False, f"lost claim on {r}"
             ref = ref_for(r)
-            before[ref], after[ref] = sha, new_claim(r, owner, ttl)[0]
+            before[ref], new = sha, new_claim(r, owner, ttl, head)[0]
             until = min(until, claim["expires"])
             leases.append(f"--force-with-lease={ref}:{sha}")
-            updates.append(f"{after[ref]}:{ref}")
+            updates.append(f"{new}:{ref}")
         tip = branch_tip(target)
         if tip and not contains(head, tip):
             return False, f"{branch} has commits that HEAD lacks"
@@ -206,13 +213,16 @@ def publish(resources, owner, ttl, branch):
                 until=until)
             return True, head
         except Error:
-            now = branch_tip(target)
-            if now and now != tip and contains(now, head):
+            claims = [current(r) for r in resources]
+            mine = [c and c["owner"] == owner for _, c in claims]
+            # The push changes everything or nothing, so one claim shows that it succeeded.
+            if any(m and c.get("published") == head for m, (_, c) in zip(mine, claims)):
                 return True, head        # the push succeeded, but the reply was lost
-            refs = {ref: remote_refs(ref).get(ref, "") for ref in before}
-            if refs == after:
-                return True, head
-            if now == tip and refs == before:
+            now = branch_tip(target)
+            if not all(mine) and now and contains(now, head):
+                raise Error(f"lost a claim, and {branch} already contains HEAD, "
+                            "so another agent may have published it")
+            if now == tip and [sha for sha, _ in claims] == list(before.values()):
                 raise                    # nothing changed, so this was a real failure
     return False, "the branch or claims kept changing"
 
