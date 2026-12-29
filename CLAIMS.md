@@ -52,3 +52,6 @@ A backend is supported only after it passes `tests/conformance.sh` against a rea
 |---|---|---|---|
 | `claim.py` over Git | Supported | Enforced for agents that use `claim.py publish`. Direct pushes to the target branch need separate access limits | Enforced for local commands |
 | ChatGPT GitHub connector | Blocked until tested against a real repository | Blocked, because the connector can't update two refs in one step | Blocked until a hard stop is demonstrated |
+| `hosted/broker.py`, which runs `claim.py` in a GitHub Actions job | Tested locally, not yet through the ChatGPT connector | Uses `claim.py publish`. Direct pushes to the target branch need separate access limits, which haven't been tested | Blocked until a hard stop is demonstrated |
+
+Agents that can comment on a GitHub issue but can't run git send their requests to the broker. `hosted/README.md` has the setup, the request format and the limits.

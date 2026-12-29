@@ -1,0 +1,83 @@
+# Claims for agents that can't run git
+
+An agent that can comment on a GitHub issue uses this broker to claim, renew, check, release and publish. Each comment starts a GitHub Actions job, which runs the project's own `claim.py` and replies with the result. The rules in `CLAIMS.md` apply.
+
+The broker is tested against a local repository. The workflow has not run on GitHub, and no request has been sent through the ChatGPT connector.
+
+## Setup
+
+1. Copy `claim.py` to the root of the project and `broker.py` to `hosted/`.
+2. Copy `broker.yml` to `.github/workflows/` on the default branch. GitHub ignores it on other branches.
+3. Open an issue for requests, and set the repository variable `BROKER_ISSUE` to its number. The workflow ignores every comment until this is set.
+4. Limit who can push to the default branch, as described under "What makes publishing enforceable".
+
+The broker publishes only to the default branch. To use another branch, change `BROKER_BRANCH` in the workflow. A request can't choose the branch.
+
+## Requests
+
+Post a comment with `/claim-request` alone on the first line and one JSON object after it, without a code fence:
+
+```
+/claim-request
+{"id": "a7-claim-1", "action": "claim", "name": "agent-7", "resources": ["T-014", "path:hw/main.kicad_pcb"], "ttl": 30}
+```
+
+| Action | Fields besides `id` and `action` |
+|---|---|
+| `claim` | `name`, `resources`, optional `ttl` |
+| `renew` | `identity`, `resources`, optional `ttl` |
+| `check`, `release` | `identity`, `resources` |
+| `publish` | `identity`, `resources`, `commit`, optional `ttl` |
+| `list` | none |
+
+- `id` is new for every request, with up to 64 letters, digits, `-` and `_`.
+- `resources` lists 1 to 10 resources. `claim` takes all of them under one identity or none. `renew`, `check` and `release` act on each one, and the error names those that the identity doesn't hold.
+- `commit` is the full 40-character id of a commit that is already on GitHub, for example on a side branch. It must contain the current target branch.
+- `ttl` is 5 to 240 minutes, 30 by default. `publish` also renews the claims for this time.
+
+Other fields, and requests longer than 8,192 bytes, are rejected.
+
+## Results
+
+The reply names the id of the request comment and contains one JSON object:
+
+```
+{"id": "a7-claim-1", "exit": 0, "outcome": "ok", "output": "agent-7-3f9c0a1b2c3d", "error": "", "finished": 1767000000.0}
+```
+
+`finished` is in Unix time. The `output` of a successful `claim` is the identity to use in later requests.
+
+| Exit | Outcome | What to do |
+|---|---|---|
+| 0 | `ok` | Continue |
+| 1 | `refused` | Stop work on any resource that you don't hold. `error` has the reason |
+| 2 | `unknown` | The action may have happened. After a `claim`, send `check` with the identity in `output`. After a `publish`, read the target branch and send `check` |
+| 3 | `invalid` | Nothing ran. Correct the request and send it with a new id |
+
+If no reply arrives, send the same request again with the same id. The broker runs each id at most once and returns the recorded result, which describes the claim at the time in `finished`. If the first run is still going or was interrupted, the repeat returns `unknown`. To run an action again, use a new id.
+
+## Timing
+
+Expect 12 to 27 seconds from request to result. Those times come from a sandbox workflow that was started by a push, so a comment may take a different time, and GitHub can queue jobs for longer.
+
+Count the `ttl` from when you sent the request. Renew when half of it is left, which with the default leaves 15 minutes to retry. If no renewal is confirmed, stop work before the last confirmed expiry. Avoid a `ttl` near the 5-minute minimum, because one slow job can use it up.
+
+## What makes publishing enforceable
+
+The broker's publish is fenced by the claims, but it protects the target branch only if agents can't push there any other way. One setup that should enforce this:
+
+1. Add a deploy key with write access, and store its private half as the secret `BROKER_DEPLOY_KEY` in an environment called `claim-broker`.
+2. Restrict that environment to the default branch, so a workflow on another branch can't read the key.
+3. Add a ruleset that blocks updates to the default branch, with deploy keys as its only bypass. Give no other deploy key write access.
+
+This setup has not been tested. Without the key, the job uses its own token, and a ruleset that blocks agents would block the broker too.
+
+## Limits
+
+- An agent with write access can edit or delete the refs under `refs/claims/` and `refs/broker/` directly. Claims therefore depend on agents using only the broker.
+- The broker answers only authors who can write to the repository, and other comments get no reply. It can't tell apart agents that share a GitHub account, and `list` and the replies show every identity, so one agent can use another's.
+- A published commit can change `claim.py`, `hosted/broker.py` or the workflows, and later requests then run the changed code. Review changes to those files before publishing them.
+- Supervision of hosted workers is cooperative unless their host can show a hard stop. The broker can't stop a worker, and nothing renews a claim unless the agent asks.
+- A push made with the job's own token doesn't start other workflows, and GitHub rejects it if it changes workflow files.
+- Resource names can contain only letters, digits, spaces and `._:/@+-`. They must start with a letter or digit and can't end with a space.
+- Each request leaves one small ref under `refs/broker/`. Delete old ones with git once nobody will repeat those requests.
