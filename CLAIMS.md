@@ -7,7 +7,7 @@ A claim gives one agent the exclusive right to work on a task or file for a limi
 | Operation | Succeeds only when | Result |
 |---|---|---|
 | acquire | The resource has no live claim | A new identity that no earlier claim used |
-| renew | The identity's claim is live | The same claim with a later expiry |
+| renew | The identity's claim is live | The same claim. Its expiry never moves earlier |
 | check | The identity's claim is live | No change |
 | release | The identity owns the current claim | The resource is free |
 | list | The backend can be reached | One line per claim with the resource, owner and expiry in Unix time, separated by tabs |
