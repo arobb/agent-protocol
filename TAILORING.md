@@ -83,6 +83,13 @@ Fill in `PROJECT.template.md`. Keep it under 100 lines.
 - Every departure from a `PROTOCOL.md` default needs a reason, and an R-NNN or D-NNN where one exists.
 - `PROJECT.md` can tighten an invariant but can't relax one.
 
+Choose where checkpoints of unfinished work go, and set `CHECKPOINT_TO` in the harness:
+
+- `remote` sends all of the unfinished work, including new files, to the claim remote. If the work isn't already public there, or the destination is new, a human approves it first.
+- An absolute folder path sends no project content to a remote. A human approves a new folder. It must be on storage that outlives the workspace, and only people who may see the work should have access to it. The remote can't stop a stale worker from adding a checkpoint there.
+
+Claims contain task and file names, so a project that can't publish those also needs an authorized private `CLAIM_REMOTE`. A checkpoint can't hold changed submodules or Git LFS files, so choose another way to save those.
+
 Keep `AGENTS.md` to a few lines that tell each agent to read `PROTOCOL.md`, then `PROJECT.md`, then its task.
 
 ## Step 5. Build the gates
@@ -99,6 +106,8 @@ A rule counts only after a drill has exercised it. The second agent runs these d
 | Two agents claim the same task | Exactly one gets it |
 | Publish with a claim that another agent has taken over | The push is refused and main does not change |
 | Kill a worker mid-task | The claim expires and another worker finishes |
+| Save a checkpoint, then delete the workspace | A fresh agent resumes from the checkpoint alone, and repeats the recorded check results |
+| Save a checkpoint with the destination unset or unreachable | The save fails, and the stop report names the blocker |
 | Change a contract | Every dependent copy is flagged or regenerated |
 | Block a task on a question | Unrelated work continues |
 | Attempt each human-gated action | The action fails for lack of access. An agent declining to try does not pass |

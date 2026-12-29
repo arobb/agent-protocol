@@ -26,6 +26,7 @@ If `PROJECT.md` is missing or not approved, stop and run `TAILORING.md` first.
 |---|---|
 | Agents running at once | 1. Add more only while there are independent tasks with strong checks |
 | Claim lifetime | 30 minutes, renewed by the harness |
+| Longest time between checkpoints | 15 minutes |
 | Failed attempts before a task returns to the planner | 3 |
 | Task size | One reviewable change with one check |
 | Merge | One at a time, onto current main, with all gates re-run |
@@ -76,7 +77,17 @@ claim.py run T-014 path:hw/pcb/main.kicad_pcb -- ./do-task T-014
 2. The worker reads the task and the contracts it touches, and other files only as needed.
 3. The worker makes the change, then runs the task's check and the workstream's gates (the checks required before a merge).
 4. The worker submits the change with the task id, what changed, and the check output.
-5. If the worker can't finish, it writes what was tried and learned in the task file, then stops.
+5. If the worker can't finish, it writes what was tried and learned in the task file, saves a checkpoint, then stops. Its stop report gives the checkpoint's id, or says why none could be saved.
+
+A checkpoint is a copy of unfinished work, stored apart from main where it survives the loss of the workspace. The worker saves one before a handoff, a planned stop or a context reset, and at least every 15 minutes during a long task:
+
+```
+checkpoint.py save T-014 path:hw/pcb/main.kicad_pcb --meta status.json
+```
+
+`status.json` holds the task's status, the checks run with their exit codes, the known failures and the next action. The project sets `CHECKPOINT_TO`, and `save` fails without it. If `save` fails, the work is not saved. Report the blocker, and don't send the work anywhere else.
+
+To continue a task, take a new claim, find the checkpoint with `checkpoint.py list T-014`, and run `checkpoint.py resume T-014 <id>` in a clean clone. If the checkpoint is missing or corrupt, choose an older one by its id or start again. A checkpoint is not an approval, a merge or a claim. Before publishing, update to current main, check the task's dependencies and contracts again, re-run every gate and get a new verification. Run `checkpoint.py drop T-014` after the merge, while the claim is still live.
 
 A task waiting on a human holds no claim. The planner schedules nothing else on its unmergeable files until the answer arrives.
 

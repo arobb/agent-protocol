@@ -47,6 +47,12 @@ Rows marked *example* show the expected level of detail. Replace them.
 - Time per task:
 - Network access allowed:
 
+## Checkpoints
+
+- Destination (`CHECKPOINT_TO`), and who approved it:
+- Longest time between checkpoints: 15 minutes
+- Retention: until the task is merged or abandoned, then `checkpoint.py drop`
+
 ## Changes from protocol defaults
 
 | Default | Here | Reason |
