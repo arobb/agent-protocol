@@ -101,8 +101,10 @@ commit() { git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$1";
 tip() { git ls-remote origin refs/heads/main | cut -f1; }
 commit base; git push -q origin HEAD:refs/heads/main
 X=$(as x claim T); B=$(as x claim path:b); commit one
+git -c user.name=t -c user.email=t@t tag -a -m t local-tag; git config push.followTags true
 as "$X" publish T >/dev/null; expect "holder can publish" $? 0
 [ "$(tip)" = "$(git rev-parse HEAD)" ]; expect "publish moves main" $? 0
+[ -z "$(git ls-remote --tags origin)" ]; expect "publish sends no local tags" $? 0; git config --unset push.followTags
 as "$X" check T; expect "publish keeps the claim" $? 0
 commit two; was=$(tip)
 as "$X" publish T path:b; expect "publish needs every claim" $? 1
