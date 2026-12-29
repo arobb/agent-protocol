@@ -125,7 +125,15 @@ def current(resource):
     """(commit id, claim) for a resource, or ("", None) if unclaimed."""
     ref = ref_for(resource)
     sha = remote_refs(ref).get(ref, "")
-    return (sha, read(ref, sha)) if sha else ("", None)
+    while sha:
+        try:
+            return sha, read(ref, sha)
+        except Error:
+            now = remote_refs(ref).get(ref, "")
+            if now == sha:
+                raise
+            sha = now            # the claim changed during the read, so read it again
+    return "", None
 
 
 def held_by(claim, owner):

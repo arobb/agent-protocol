@@ -75,6 +75,27 @@ assert c.renew("T", "old", 60), "a second renewal by the owner should not lose t
 c.release("T", "old")
 PY
 
+python3 - <<'PY'; expect "a claim that changes while it is being read is read again" $? 0
+import os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+real = c.remote_refs
+assert c.take("T", "a", 60)[0]
+def change(then):
+    """Change the claim just after the next listing."""
+    def refs(pattern):
+        c.remote_refs = real
+        found = real(pattern)
+        then()
+        c.git("reflog", "expire", "--expire=now", "--all"); c.git("gc", "-q", "--prune=now")
+        return found
+    c.remote_refs = refs
+change(lambda: os.system("cd ../c3 && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import claim as c; c.renew(\"T\", \"a\", 90)' " + os.path.dirname(os.environ["CLAIM"])))
+assert c.take("T", "b", 60) == (False, "a")
+change(lambda: os.system("cd ../c3 && AGENT_ID=a python3 $CLAIM release T"))
+assert c.current("T") == ("", None)
+PY
+
 # Publish
 commit() { git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$1"; }
 tip() { git ls-remote origin refs/heads/main | cut -f1; }
