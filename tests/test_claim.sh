@@ -75,6 +75,27 @@ assert c.renew("T", "old", 60), "a second renewal by the owner should not lose t
 c.release("T", "old")
 PY
 
+python3 - <<'PY'; expect "a claim that changes while it is being read is read again" $? 0
+import os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+real = c.remote_refs
+assert c.take("T", "a", 60)[0]
+def change(then):
+    """Change the claim just after the next listing."""
+    def refs(pattern):
+        c.remote_refs = real
+        found = real(pattern)
+        then()
+        c.git("reflog", "expire", "--expire=now", "--all"); c.git("gc", "-q", "--prune=now")
+        return found
+    c.remote_refs = refs
+change(lambda: os.system("cd ../c3 && python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import claim as c; c.renew(\"T\", \"a\", 90)' " + os.path.dirname(os.environ["CLAIM"])))
+assert c.take("T", "b", 60) == (False, "a")
+change(lambda: os.system("cd ../c3 && AGENT_ID=a python3 $CLAIM release T"))
+assert c.current("T") == ("", None)
+PY
+
 # Publish
 commit() { git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$1"; }
 tip() { git ls-remote origin refs/heads/main | cut -f1; }
@@ -134,10 +155,6 @@ for action in renew publish; do
   as "$X" release T
 done
 touch "$W/slowpush"; as x claim T --ttl 0.03 >/dev/null; expect "claim reports an unknown outcome if it expires during the push" $? 2
-X=$(as x claim T); commit short; was=$(tip)
-as "$X" publish T --ttl 0.03 >/dev/null; expect "publish reports an unknown outcome if its new expiry passes during the push" $? 2
-[ "$(tip)" = "$was" ]; expect "and main does not change" $? 0
-as "$X" release T
 rm "$W/slowpush" .git/hooks/pre-push
 
 # Another agent takes the claim and publishes the same commit during the push
@@ -217,6 +234,15 @@ c.release("T", "b")
 PY
 c run T --ttl 0.05 -- sh -c 'sleep 2; python3 "$CLAIM" publish T --ttl 0.05 >/dev/null && sleep 2 && python3 "$CLAIM" check T'
 expect "a command under run can publish while run renews" $? 0
+
+# A shorter ttl never moves the expiry earlier
+expiry() { as x list | awk -F '\t' '$1 == "T" {print $3}'; }
+X=$(as x claim T --ttl 1); was=$(expiry); commit shorter
+as "$X" renew T --ttl 0.03; expect "renew accepts a shorter ttl" $? 0
+[ "$(expiry)" = "$was" ]; expect "and keeps the later expiry" $? 0
+as "$X" publish T --ttl 0.03 >/dev/null; expect "publish accepts a shorter ttl" $? 0
+[ "$(expiry)" = "$was" ]; expect "and keeps the later expiry too" $? 0
+as "$X" release T
 
 # run
 c run T path:b --ttl 0.05 -- sh -c 'sleep 7; python3 "$CLAIM" check T && python3 "$CLAIM" check path:b && exit 7'

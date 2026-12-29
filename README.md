@@ -14,11 +14,12 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | `PROJECT.template.md` | What tailoring fills in |
 | `CLAIMS.md` | Rules that any claim backend must follow, and which backends pass |
 | `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
+| `checkpoint.py` | Saves unfinished work so that another agent can resume it. Needs `claim.py` |
 
 ## Use it in a project
 
 1. Build a rough prototype first.
-2. Copy `PROTOCOL.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md` and `claim.py` into the project. If you redistribute it, include `LICENSE` too.
+2. Copy `PROTOCOL.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py` and `checkpoint.py` into the project. If you redistribute it, include `LICENSE` too.
 3. Tell one agent: "Follow TAILORING.md for this project."
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
 5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge.
@@ -35,10 +36,22 @@ claim.py list
 
 Claims are refs on the git remote under `refs/claims/`. If your host rejects those, set `CLAIM_PREFIX=refs/heads/claims/`. `claim.py --help` lists all commands and exit codes.
 
+## Checkpoints
+
+```
+export CHECKPOINT_TO=remote    # or the absolute path of a folder
+checkpoint.py save T-014 --meta status.json
+checkpoint.py list T-014
+checkpoint.py resume T-014 <id>
+```
+
+Nothing is saved or sent until you set `CHECKPOINT_TO`. `checkpoint.py --help` describes what each destination receives.
+
 ## Tests
 
 ```
 tests/test_claim.sh
+tests/test_checkpoint.sh
 tests/conformance.sh <disposable-remote> [claim command]
 ```
 

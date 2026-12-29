@@ -234,7 +234,8 @@ id=$(cp_as "$Y" save T --meta "$W/meta.json"); [ "$(git show "$id:kept")" = x=6 
 # Content that a commit can't hold
 missing() { cp_as - show T "$1" | python3 -c 'import json, sys; print(*json.load(sys.stdin)["not_included"])'; }
 printf '*.big filter=lfs\n' > .gitattributes; echo x > committed.big; git init -q sub; (cd sub && commit n); git init -q empty
-git add .gitattributes committed.big sub 2>/dev/null; commit "LFS file and submodule"
+printf '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n' > .gitmodules
+git add -f .gitattributes .gitmodules committed.big sub 2>/dev/null; commit "LFS file and submodule"
 echo x > new.big; git init -q " nested"; (cd " nested" && commit n)
 git update-index --skip-worktree deleted; echo hidden > deleted; git update-index --assume-unchanged renamed; echo hidden >> renamed
 echo rest > rest; echo ignored > ignored; git add -f ignored

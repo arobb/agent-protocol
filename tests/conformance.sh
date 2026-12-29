@@ -110,8 +110,11 @@ printf '#!/bin/sh\nsleep %s\n' "$((TTL + 1))" > "$W/wait"; chmod +x "$W/wait"
 with x before "$W/wait" $CLAIM_CMD claim "$B" --ttl "$short" >/dev/null
 expect "acquire doesn't report success after its own expiry" "$(one_of $? "1 2")" yes
 commit "short $id"
-with "$X" before "$W/wait" $CLAIM_CMD publish --branch "$BRANCH" "$A" --ttl "$short" >/dev/null
-expect "publish doesn't report success after its new expiry" "$(one_of $? "1 2")" yes
+expiry() { as x list | awk -F '\t' -v a="$A" '$1 == a {print $3}'; }
+was=$(expiry)
+as "$X" renew "$A" --ttl "$short" && as "$X" publish --branch "$BRANCH" "$A" --ttl "$short" >/dev/null
+expect "renew and publish accept a shorter ttl" $? 0
+[ -n "$was" ] && awk -v a="$was" -v b="$(expiry)" 'BEGIN {exit !(b >= a)}'; expect "and never move the expiry earlier" $? 0
 as "$X" release "$A"; X=$(as x claim "$A"); git fetch -q origin
 
 # Another agent takes the claim after the backend's own check and before its write
@@ -148,8 +151,9 @@ while :; do python3 -c 'import time; print(time.time())' >> "$W/beats"; touch "$
 S
 chmod +x "$W/worker"
 with x hang "$W/hang" $CLAIM_CMD run "$A" --ttl "$short" -- "$W/worker" & pid=$!
+while [ ! -e "$W/hang" ]; do sleep 0.1; done
+sleep 0.5; expires=$(expiry)      # read after renewals have stopped, while the claim exists
 sleep "$((TTL + 4))"
-expires=$(as x list | awk -F '\t' -v a="$A" '$1 == a {print $3}')
 tail -n 1 "$W/beats" | awk -v e="$expires" '{exit !(e != "" && $1 < e)}'
 expect "a worker stops before its claim's recorded expiry when renewal hangs" $? 0
 rm -f "$W/hang"; wait $pid

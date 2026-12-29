@@ -340,7 +340,8 @@ def snapshot(head, base):
         git("update-index", "-q", "--refresh", env=env, limit=LONG)
         missed = split(git("diff-files", "--name-only", "-z", "--ignore-submodules=none", env=env))
     changed = {c for new_tree in (head, tree) for c in changes(git(
-        "diff-tree", "-r", "-z", "--raw", "--no-renames", base or git("mktree"), new_tree))}
+        "diff-tree", "-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none",
+        base or git("mktree"), new_tree))}
     filters = split(git("check-attr", "-z", "--stdin", "filter",
                         stdin="".join(p + "\0" for _, p in changed)))
     return tree, sorted({*nested, *missed, *(p for mode, p in changed if mode == "160000"),
