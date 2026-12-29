@@ -6,10 +6,14 @@
 # The tests push to BRANCH (default main), so use a disposable repository or branch.
 # The claim command defaults to claim.py. TTL sets the short lifetime in seconds
 # (default 3), and a slow remote needs a longer one.
-if [ -z "$1" ]; then sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2; fi
+#
+# FAULTS is a command that runs a claim command with a fault, like git_faults.sh. A
+# backend that doesn't use git needs its own. Without it, the fault tests fail.
+if [ -z "$1" ]; then sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2; fi
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 REMOTE=$1
 export CLAIM_CMD=${2:-"python3 $ROOT/claim.py"} PYTHONDONTWRITEBYTECODE=1
+FAULTS=${FAULTS-$ROOT/tests/git_faults.sh}
 TTL=${TTL:-3}; BRANCH=${BRANCH:-main}
 short=$(awk "BEGIN {print $TTL / 60}")
 id=$(date +%s)-$$; A=task-$id; B=path:$id
@@ -76,4 +80,68 @@ as run run "$A" "$B" -- touch "$W/started"; expect "run is refused if any claim 
 [ ! -e "$W/started" ]; expect "a refused run never starts its command" $? 0
 Z=$(as z claim "$A"); expect "a refused run keeps nothing" $? 0
 as "$Z" release "$A"; as "$Y" release "$B"
+
+# Faults. `with` runs a claim command with one fault.
+with() { local name=$1; shift; AGENT_ID=$name $FAULTS "$@" 2>/dev/null; }
+one_of() { case " $2 " in *" $1 "*) echo yes;; *) echo "$1";; esac; }
+if [ -z "$FAULTS" ]; then echo "FAIL fault tests: no FAULTS command"; exit 1; fi
+git fetch -q origin; git reset -q --hard "origin/$BRANCH"
+
+X=$(with x lose-reply $CLAIM_CMD claim "$A"); expect "acquire succeeds when only the reply is lost" $? 0
+as "$X" check "$A"; expect "and the identity is live" $? 0
+with "$X" lose-reply $CLAIM_CMD renew "$A"; expect "renew succeeds when only the reply is lost" $? 0
+commit "reply $id"
+with "$X" lose-reply $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null; expect "publish succeeds when only the reply is lost" $? 0
+[ "$(tip)" = "$(git rev-parse HEAD)" ]; expect "and main has the commit" $? 0
+commit "drop $id"; was=$(tip)
+with "$X" drop $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null; expect "a dropped publish is an unknown outcome" $? 2
+[ "$(tip)" = "$was" ]; expect "and main does not change" $? 0
+as "$X" release "$A"
+with x drop $CLAIM_CMD claim "$A" >/dev/null; expect "a dropped acquire is an unknown outcome" $? 2
+X=$(as x claim "$A"); expect "and the resource is still free" $? 0
+with "$X" drop $CLAIM_CMD renew "$A"; expect "a dropped renew is an unknown outcome" $? 2
+
+printf '#!/bin/sh\nsleep %s\n' "$((TTL + 1))" > "$W/wait"; chmod +x "$W/wait"
+with x before "$W/wait" $CLAIM_CMD claim "$B" --ttl "$short" >/dev/null
+expect "acquire doesn't report success after its own expiry" "$(one_of $? "1 2")" yes
+
+# Another agent takes the claim after the backend's own check and before its write
+cat > "$W/takeover" <<'S'
+#!/bin/sh
+AGENT_ID=$OLD $CLAIM_CMD release "$A"
+AGENT_ID=new $CLAIM_CMD claim "$A" > "$W/new"
+S
+cat > "$W/takeover-publish" <<'S'
+#!/bin/sh
+"$W/takeover"
+AGENT_ID=$(cat "$W/new") $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null
+S
+chmod +x "$W/takeover" "$W/takeover-publish"; export BRANCH
+for action in renew release publish; do
+  export OLD=$X; was=$(tip)
+  case $action in publish) args="--branch $BRANCH";; *) args=;; esac
+  with "$X" before "$W/takeover" $CLAIM_CMD $action $args "$A" >/dev/null
+  expect "a stale $action is refused by the write itself" "$(one_of $? "1 2")" yes
+  as "$(cat "$W/new")" check "$A" && [ "$(tip)" = "$was" ]
+  expect "and the new holder and main are unchanged" $? 0
+  as "$(cat "$W/new")" release "$A"; X=$(as x claim "$A")
+done
+export OLD=$X
+with "$X" before "$W/takeover-publish" $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null
+expect "publish doesn't report another agent's push as its own" "$(one_of $? "1 2")" yes
+as "$(cat "$W/new")" release "$A"
+
+# The backend stops answering while the worker runs and ignores SIGTERM. The claim was
+# taken before the worker's first beat, so it expires within TTL of that beat.
+cat > "$W/worker" <<'S'
+#!/bin/sh
+trap "" TERM
+while :; do python3 -c 'import time; print(time.time())' >> "$W/beats"; touch "$W/hang"; sleep 0.1; done
+S
+chmod +x "$W/worker"
+with x hang "$W/hang" $CLAIM_CMD run "$A" --ttl "$short" -- "$W/worker" & pid=$!
+sleep "$((TTL + 4))"
+awk -v ttl="$TTL" 'NR == 1 {first = $1} {last = $1} END {exit !(NR > 1 && last < first + ttl)}' "$W/beats"
+expect "a worker stops within its claim's lifetime when renewal hangs" $? 0
+rm -f "$W/hang"; wait $pid
 exit $failed

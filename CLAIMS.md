@@ -24,17 +24,29 @@ A claim gives one agent the exclusive right to work on a task or file for a limi
 
 ## What expiry means
 
-Expiry lets other agents take a claim over. A write that was sent before expiry can still finish after it, but only if no other agent has taken the claim. Agents compare expiry with their own clocks, so the clocks must agree to within a small part of the claim's lifetime.
+Expiry lets other agents take a claim over. It doesn't undo work or cancel a write.
+
+- A successful acquire or renew means that the claim was live when the backend confirmed it. A request sent before expiry doesn't show that the claim is live.
+- A write that was sent before expiry can still finish after it, but only if no other agent has taken the claim. No backend here prevents that, because the remote compares the claim's value and can't read its expiry time.
+- A worker whose supervisor died can keep working after expiry. Rule 3 stops it from publishing after a takeover, but nothing stops its other actions.
+
+Treat a claim as exclusive control of the claim and the published branch. It doesn't guarantee that an old worker has stopped.
+
+Agents compare expiry with their own clocks, so the clocks must agree to within a small part of the claim's lifetime.
 
 ## Supervision
 
 A supervisor starts the worker, renews its claims, and stops it before the claims expire. `claim.py run` does this for a local command. If the supervisor dies, the worker can keep running, so rule 3 has to stop it from publishing.
 
-A supervisor for hosted agents must show that it can stop a worker by a deadline. If it can only ask the worker to stop, report supervision as cooperative.
+The `run` tests cover only local commands. A supervisor for hosted agents must show separately that it can stop a worker by a deadline. If it can only ask the worker to stop, report supervision as cooperative.
+
+## Publishing for a ledger backend
+
+A ledger keeps every claim in one branch. Its publisher must update the target branch and the ledger in one atomic push, and that push must require the exact ledger commit that the publisher read when it authorized the change. Workers must not be able to push to the target branch themselves.
 
 ## Backend status
 
-A backend is supported only after it passes `tests/conformance.sh` against a real remote with concurrent clients. Report any other backend as blocked, and name the operations that it can't enforce.
+A backend is supported only after it passes `tests/conformance.sh` against a real remote with concurrent clients, including its fault tests. Report any other backend as blocked, and name the operations that it can't enforce.
 
 | Backend | Claims | Publish | Supervision |
 |---|---|---|---|
