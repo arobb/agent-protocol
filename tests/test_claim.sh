@@ -153,10 +153,6 @@ for action in renew publish; do
   as "$X" release T
 done
 touch "$W/slowpush"; as x claim T --ttl 0.03 >/dev/null; expect "claim reports an unknown outcome if it expires during the push" $? 2
-X=$(as x claim T); commit short; was=$(tip)
-as "$X" publish T --ttl 0.03 >/dev/null; expect "publish reports an unknown outcome if its new expiry passes during the push" $? 2
-[ "$(tip)" = "$was" ]; expect "and main does not change" $? 0
-as "$X" release T
 rm "$W/slowpush" .git/hooks/pre-push
 
 # Another agent takes the claim and publishes the same commit during the push
@@ -236,6 +232,15 @@ c.release("T", "b")
 PY
 c run T --ttl 0.05 -- sh -c 'sleep 2; python3 "$CLAIM" publish T --ttl 0.05 >/dev/null && sleep 2 && python3 "$CLAIM" check T'
 expect "a command under run can publish while run renews" $? 0
+
+# A shorter ttl never moves the expiry earlier
+expiry() { as x list | awk -F '\t' '$1 == "T" {print $3}'; }
+X=$(as x claim T --ttl 1); was=$(expiry); commit shorter
+as "$X" renew T --ttl 0.03; expect "renew accepts a shorter ttl" $? 0
+[ "$(expiry)" = "$was" ]; expect "and keeps the later expiry" $? 0
+as "$X" publish T --ttl 0.03 >/dev/null; expect "publish accepts a shorter ttl" $? 0
+[ "$(expiry)" = "$was" ]; expect "and keeps the later expiry too" $? 0
+as "$X" release T
 
 # run
 c run T path:b --ttl 0.05 -- sh -c 'sleep 7; python3 "$CLAIM" check T && python3 "$CLAIM" check path:b && exit 7'
