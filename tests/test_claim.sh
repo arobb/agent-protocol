@@ -111,6 +111,16 @@ assert not c.publish(["T"], "old", 60, "main")[0]
 assert c.remote_refs("refs/heads/main") == before
 c.release("T", "new")
 PY
+
+# git's pre-push hook runs after git has checked the claim and before it sends the push,
+# so the remote has to reject this one.
+K=$(python3 -c 'import hashlib; print("refs/claims/" + hashlib.sha256(b"T").hexdigest()[:20])')
+X=$(as x claim T); commit late; was=$(tip)
+printf '#!/bin/sh\nrm "$0"\ngit push -q origin ":%s"\nAGENT_ID=y python3 "$CLAIM" claim T > "$W/new"\n' "$K" > .git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+as "$X" publish T; expect "the remote rejects a claim lost during the push" $? 1
+[ ! -e .git/hooks/pre-push ] && [ "$(tip)" = "$was" ]; expect "and main does not change" $? 0
+as "$(cat "$W/new")" release T; expect "the new holder keeps its claim" $? 0
 c run T --ttl 0.05 -- sh -c 'sleep 2; python3 "$CLAIM" publish T --ttl 0.05 >/dev/null && sleep 2 && python3 "$CLAIM" check T'
 expect "a command under run can publish while run renews" $? 0
 
@@ -152,6 +162,25 @@ as "$X" release T
 mv ../origin.git ../gone
 as x claim T; expect "an unreachable remote is an error, not a refusal" $? 2
 mv ../gone ../origin.git
+
+# A git call that hangs, and a command that ignores SIGTERM
+mkdir ../slow
+printf '#!/bin/sh\n[ -e "$W/hang" ] && sleep 60\nexec "%s" "$@"\n' "$(command -v git)" > ../slow/git
+chmod +x ../slow/git
+start=$(date +%s)
+(PATH="$W/slow:$PATH"; c run T --ttl 0.15 -- sh -c 'trap "" TERM; touch "$W/hang"; while :; do date +%s > "$W/alive"; sleep 0.2; done') & pid=$!
+sleep 10; last=$(cat "$W/alive")   # the claim expires after 9 seconds
+[ $((last - start)) -lt 9 ]; expect "a stalled renewal stops the command before expiry" $? 0
+rm "$W/hang"; wait $pid
+
+# A supervisor that dies leaves its command running
+commit orphan; was=$(tip)
+python3 "$CLAIM" run T --ttl 0.05 -- sh -c 'sleep 6; python3 "$CLAIM" publish T; echo $? > "$W/orphan-rc"' >/dev/null 2>&1 & pid=$!
+sleep 1.5; kill -9 $pid; wait $pid 2>/dev/null; sleep 3
+Y=$(as y claim T); sleep 4
+[ "$(cat "$W/orphan-rc")" = 1 ] && [ "$(tip)" = "$was" ]; expect "an orphaned command can't publish after a takeover" $? 0
+as "$Y" release T
+
 c run T --ttl 0.08 -- sh -c 'mv "$W/origin.git" "$W/gone"; sleep 30'
 expect "run stops before its claim expires in an outage" $? 1
 mv ../gone ../origin.git

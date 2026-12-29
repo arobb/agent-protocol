@@ -33,23 +33,30 @@ jobs:
             got="$(code b claim "$branch") $(code "$old" renew "$branch")"
             commit valid
             got="$got $(code "$old" publish "$branch" --branch "$branch") $(code "$old" release "$branch")"
-            new=$(AGENT_ID=b ./claim.py claim "$branch") || true
+            AGENT_ID=b ./claim.py claim "$branch" || true
             commit stale
             got="$got $(code "$old" publish "$branch" --branch "$branch")"
 
-            # Send the stale push without claim.py's own check, so GitHub has to reject it.
+            # The pre-push hook takes the claim after git has checked it and before git
+            # sends the push, so GitHub has to reject the push.
             ref=$prefix$(printf %s "$branch" | sha256sum | cut -c1-20)
+            last=$(git ls-remote origin "$ref" | cut -f1)
+            rival=$(git -c user.name=smoke -c user.email=smoke@localhost commit-tree -m rival "$(git mktree </dev/null)")
+            printf '#!/bin/sh\nrm "$0"\ngit push -q --force origin %s:%s\n' "$rival" "$ref" > .git/hooks/pre-push
+            chmod +x .git/hooks/pre-push
             rc=0
-            git push -q --atomic "--force-with-lease=$ref:$(git rev-parse HEAD)" origin \
+            git push -q --atomic "--force-with-lease=$ref:$last" origin \
               "HEAD:refs/heads/$branch" ":$ref" || rc=1
             tip=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
-            if [ "$tip" = "$(git rev-parse HEAD~1)" ]; then kept=0; else kept=1; fi
-            got="$got $rc $kept $(code "$new" release "$branch")"
+            now=$(git ls-remote origin "$ref" | cut -f1)
+            if [ "$tip" = "$(git rev-parse HEAD~1)" ] && [ "$now" = "$rival" ]; then kept=0; else kept=1; fi
+            git push -q origin ":$ref"
+            got="$got $rc $kept"
 
-            if [ "$got" = "1 0 0 0 1 1 0 0" ]; then
+            if [ "$got" = "1 0 0 0 1 1 0" ]; then
               echo "::notice::$prefix works"; works=$((works + 1))
             else
-              echo "::warning::$prefix failed with exit codes $got, wanted 1 0 0 0 1 1 0 0"
+              echo "::warning::$prefix failed with exit codes $got, wanted 1 0 0 0 1 1 0"
             fi
             git reset -q --hard HEAD~1
           done

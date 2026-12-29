@@ -28,6 +28,10 @@ replace (--force-with-lease), so when agents race, the remote accepts only one.
 `publish` updates the branch and the claims in one atomic push, so a lost claim
 rejects the whole push. Expiry compares clocks, so keep machines in sync.
 
+`run` stops its command before the claims expire if it can't renew them. If `run`
+itself is killed with SIGKILL, its command keeps going, but can't publish once another
+agent has taken the claim.
+
 Environment: AGENT_ID (a name for claim and run, the claim's identity elsewhere),
 CLAIM_REMOTE (origin), CLAIM_PREFIX (refs/claims/).
 """
@@ -49,15 +53,33 @@ class Error(Exception):
     pass
 
 
-def git(*args, stdin="", ok=(0,)):
+stop_at = float("inf")   # run sets this so that no git call outlasts its claims
+
+
+def kill_group(p, sig):
     try:
-        p = subprocess.run(["git", *args], input=stdin, text=True,
-                           capture_output=True, timeout=60)
-    except subprocess.TimeoutExpired:
-        raise Error(f"git {args[0]} timed out")
-    if p.returncode not in ok:
-        raise Error(f"git {args[0]}: {p.stderr.strip()}")
-    return p.stdout.strip()
+        os.killpg(p.pid, sig)
+    except (ProcessLookupError, PermissionError):  # process is gone (macOS raises PermissionError)
+        pass
+
+
+def git(*args, stdin=""):
+    limit = min(60, stop_at - time.time())
+    if limit <= 0:
+        raise Error(f"no time left for git {args[0]}")
+    p = subprocess.Popen(["git", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = p.communicate(stdin, timeout=limit)
+    except BaseException as e:   # also stop git's helpers, which can hold the pipes open
+        kill_group(p, signal.SIGKILL)
+        p.communicate()
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise Error(f"git {args[0]} timed out")
+        raise
+    if p.returncode:
+        raise Error(f"git {args[0]}: {err.strip()}")
+    return out.strip()
 
 
 def ref_for(resource):
@@ -191,16 +213,15 @@ def release(resource, owner):
     return bool(claim) and claim["owner"] == owner and swap(ref_for(resource), sha, "")
 
 
-def stop(child):
-    """Stop the command and anything it started."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(child.pid, sig)
-            child.wait(timeout=10)
-        except (ProcessLookupError, PermissionError):  # process is gone (macOS raises PermissionError)
-            return
-        except subprocess.TimeoutExpired:
-            pass
+def stop(child, grace):
+    """Stop the command and everything in its process group."""
+    kill_group(child, signal.SIGTERM)
+    try:
+        child.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    kill_group(child, signal.SIGKILL)
+    child.wait()
 
 
 def release_all(resources, owner):
@@ -221,10 +242,13 @@ def renew_all(resources, owner, ttl):
 
 
 def run(resources, owner, ttl, command):
+    global stop_at
     child, taken = None, []
+    grace = min(10, ttl / 10)
+    margin = 2 * grace           # stop this long before expiry
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
-        renewed = time.time()
+        stop_at = time.time() + ttl - margin
         for r in resources:      # take all or none without waiting, to avoid deadlock
             ok, info = take(r, owner, ttl)
             if not ok:
@@ -235,22 +259,23 @@ def run(resources, owner, ttl, command):
                                  env={**os.environ, "AGENT_ID": owner})
         while True:
             try:
-                return child.wait(timeout=ttl / 4)
+                return child.wait(timeout=max(0, min(ttl / 4, stop_at - time.time())))
             except subprocess.TimeoutExpired:
                 pass
             started = time.time()
             try:
                 if not renew_all(taken, owner, ttl):
                     return 1
-                renewed = started
+                stop_at = started + ttl - margin
             except Error as e:   # on network errors, run until claims near expiry
                 print(f"renew failed: {e}", file=sys.stderr)
-                if time.time() + ttl / 4 >= renewed + ttl:
+                if time.time() >= stop_at:
                     print("claims about to expire, stopping", file=sys.stderr)
                     return 1
     finally:
         if child:
-            stop(child)
+            stop(child, grace)
+        stop_at = time.time() + 30
         release_all(taken, owner)
 
 
