@@ -88,7 +88,7 @@ Choose where checkpoints of unfinished work go, and set `CHECKPOINT_TO` in the h
 - `remote` sends all of the unfinished work, including new files, to the claim remote. If the work isn't already public there, or the destination is new, a human approves it first.
 - An absolute folder path sends no project content to a remote. A human approves a new folder. It must be on storage that outlives the workspace, and only people who may see the work should have access to it. The remote can't stop a stale worker from adding a checkpoint there.
 
-Claims contain task and file names, so a project that can't publish those also needs an authorized private `CLAIM_REMOTE`. A checkpoint can't hold changed submodules or Git LFS files, so choose another way to save those.
+Claims contain task and file names, so a project that can't publish those also needs an authorized private `CLAIM_REMOTE`. A checkpoint doesn't hold the content of submodules or Git LFS files. `save` warns about changed ones, so choose another way to save them.
 
 Keep `AGENTS.md` to a few lines that tell each agent to read `PROTOCOL.md`, then `PROJECT.md`, then its task.
 

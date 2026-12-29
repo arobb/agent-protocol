@@ -2,7 +2,8 @@
 # Tests checkpoint.py against temporary local repositories.
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export CLAIM="$ROOT/claim.py" CP="$ROOT/checkpoint.py" PYTHONDONTWRITEBYTECODE=1
-unset CHECKPOINT_TO CHECKPOINT_PREFIX CLAIM_REMOTE CLAIM_PREFIX AGENT_ID
+unset CHECKPOINT_TO CHECKPOINT_PREFIX CLAIM_REMOTE CLAIM_PREFIX AGENT_ID GIT_LFS_SKIP_SMUDGE
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null    # an installed Git LFS would change the results
 W=$(mktemp -d) || exit 2; export W
 trap 'rm -rf "${W:?}"' EXIT
 export TMPDIR="$W/tmp"; mkdir "$TMPDIR"
@@ -72,20 +73,21 @@ common() { # name of remote
   id=$(cp_as "$X" save T --meta "$W/meta.json"); expect "$r: save" $? 0
   grep -q '"binary"' "$W/err" && ! grep -q ignored "$W/err"; expect "$r: save lists the untracked files" $? 0
   [ "$(state)" = "$was" ]; expect "$r: save leaves HEAD, refs, the index and files alone" $? 0
-  cp_as - verify "$id"; expect "$r: verify" $? 0
+  cp_as - verify T "$id"; expect "$r: verify" $? 0
   as "$X" check T; expect "$r: save keeps the claim" $? 0
 
   # Lose the workspace. Only the remote, the destination and the task's name remain.
   as "$X" release T; cd "$W" || exit 2; rm -rf "./$r-1"; git clone -q "$r.git" "$r-2"; cd "$r-2" || exit 2
   id2=$(cp_as - list T | tail -n 1 | cut -f1); [ "$id2" = "$id" ]; expect "$r: a fresh clone finds the checkpoint" $? 0
-  cp_as - show "$id" | python3 -c '
+  cp_as - show T "$id" | python3 -c '
 import json, sys
 m = json.load(sys.stdin)
 assert m["status"] == "half done" and m["next_action"] == "fix test_b" and m["known_failures"] == ["test_b"]
 assert m["checks"][0]["exit_code"] == 2 and m["checks"][1]["exit_code"] is None and m["format"] == 1
 assert m["task"] == "T" and m["identity"] == sys.argv[1] and m["base"] == sys.argv[2] != m["head"]
 ' "$X" "$main"; expect "$r: show returns all of the metadata" $? 0
-  cp_as "$X" resume T "$id" >/dev/null; expect "$r: resume needs a live claim" $? 1
+  cp_as nobody resume T "$id" >/dev/null; [ $? = 1 ] && grep -q "no live claim" "$W/err" && [ "$(git symbolic-ref --short HEAD)" = main ]
+  expect "$r: resume needs a live claim" $? 0
   Y=$(as y claim T); touch dirt; cp_as "$Y" resume T "$id" >/dev/null; expect "$r: resume needs a clean tree" $? 2; rm dirt
   cp_as "$Y" resume T "$id" > "$W/out"; expect "$r: resume" $? 0
   grep -q "fix test_b" "$W/out" && grep -q "still at the checkpoint's base" "$W/err"
@@ -99,18 +101,18 @@ assert m["task"] == "T" and m["identity"] == sys.argv[1] and m["base"] == sys.ar
   main=$(tip "$r.git" refs/heads/main); meta "nearly done"; echo more >> kept
   id2=$(cp_as "$Y" save T --meta "$W/meta.json"); expect "$r: save again" $? 0
   [ "$(cp_as - list T | cut -f1 | tr '\n' ' ')" = "$id $id2 " ]; expect "$r: list shows both, oldest first" $? 0
-  [ "$(git log -1 --format=%P "$id2" | cut -d' ' -f2)" = "$id" ]; expect "$r: the second follows the first" $? 0
+  [ "$(git log -1 --format=%P "$id2")" = "$(git rev-parse HEAD)" ]; expect "$r: a checkpoint's only parent is HEAD" $? 0
   git checkout -q -f main; git clean -qfd; cp_as "$Y" resume T "$id2" >/dev/null
   expect "$r: resume needs a new claim" $? 1
   none=0123456789012345678901234567890123456789
-  cp_as "$Y" verify $none; expect "$r: verify fails for a missing checkpoint" $? 1
+  cp_as "$Y" verify T $none; expect "$r: verify fails for a missing checkpoint" $? 1
   as "$Y" release T; Z=$(as z claim T)
   cp_as "$Z" resume T $none >/dev/null; [ $? = 1 ] && grep -q "last complete checkpoint is $id2" "$W/err"
   expect "$r: resume fails for a missing checkpoint, and names the last complete one" $? 0
   [ "$(git symbolic-ref --short HEAD)" = main ] && [ -z "$(git status --porcelain)" ]; expect "$r: and restores nothing" $? 0
-  git branch -q -D "checkpoint-${id:0:12}"
   cp_as "$Z" resume T "$id" >/dev/null; [ $? = 0 ] && grep -q "$id2 is newer" "$W/err" && grep -q "main has moved" "$W/err"
   expect "$r: an older one can be chosen, and resume reports newer work and a moved main" $? 0
+  [ "$(git symbolic-ref --short HEAD)" = "checkpoint-${id:0:12}-2" ]; expect "$r: resume picks a free branch name" $? 0
 
   # Stale workers
   before=$(cp_as - list T)
@@ -124,21 +126,24 @@ assert m["task"] == "T" and m["identity"] == sys.argv[1] and m["base"] == sys.ar
 
 export CHECKPOINT_TO=remote
 common a
-Y=$(as y claim T); K=refs/checkpoints/$(key T); last=$(tip a.git "$K")
+Y=$(as y claim T); K=refs/checkpoints/$(key T)
+refs() { git -C "$W/a.git" for-each-ref --format='%(refname) %(objectname)' "$K"; }
+newest() { refs | tail -n 1 | cut -d' ' -f2; }
+last=$(newest)
 
 # Interruptions and races in remote mode
 faulty() { local id=$1; shift; AGENT_ID=$id "$ROOT/tests/git_faults.sh" "$@" 2>"$W/err"; }
 echo lost >> kept
 faulty "$Y" drop python3 "$CP" save T --meta "$W/meta.json" >/dev/null; expect "a dropped upload is an error" $? 2
-[ "$(tip a.git "$K")" = "$last" ] && cp_as - verify "$last"; expect "and the last checkpoint is still complete" $? 0
+[ "$(newest)" = "$last" ] && cp_as - verify T "$last"; expect "and the last checkpoint is still complete" $? 0
 printf '#!/bin/sh\necho $$ > "$W/hook"; touch "$W/pushing"; exec sleep 30\n' > "$W/stall"; chmod +x "$W/stall"
 AGENT_ID=$Y "$ROOT/tests/git_faults.sh" before "$W/stall" python3 "$CP" save T --meta "$W/meta.json" >"$W/out" 2>/dev/null & pid=$!
 for _ in $(seq 200); do [ -e "$W/pushing" ] && break; sleep 0.1; done
 pkill -9 -P $pid; kill -9 "$(cat "$W/hook")"; wait $pid 2>/dev/null
-[ ! -s "$W/out" ] && [ "$(tip a.git "$K")" = "$last" ] && cp_as - verify "$last"
+[ ! -s "$W/out" ] && [ "$(newest)" = "$last" ] && cp_as - verify T "$last"
 expect "a save killed during the upload leaves the last checkpoint complete" $? 0
 id=$(faulty "$Y" lose-reply python3 "$CP" save T --meta "$W/meta.json"); expect "save succeeds when only the reply is lost" $? 0
-[ "$(tip a.git "$K")" = "$id" ]; expect "and the remote has it" $? 0
+[ "$(newest)" = "$id" ]; expect "and the remote has it" $? 0
 out=$(faulty "$Y" cut-off python3 "$CP" save T --meta "$W/meta.json"); expect "save reports an error when it can't read the result" $? 2
 [ -z "$out" ]; expect "and prints no id" $? 0
 cat > "$W/takeover" <<'S'
@@ -150,42 +155,111 @@ S
 chmod +x "$W/takeover"; export OLD=$Y; main=$(tip a.git refs/heads/main)
 faulty "$Y" before "$W/takeover" python3 "$CP" save T --meta "$W/meta.json" >/dev/null; [ $? != 0 ]
 expect "the remote refuses a save whose claim is lost during the push" $? 0
-[ -s "$W/newer" ] && [ "$(tip a.git "$K")" = "$(cat "$W/newer")" ] && [ "$(tip a.git refs/heads/main)" = "$main" ]
+[ -s "$W/newer" ] && [ "$(newest)" = "$(cat "$W/newer")" ] && [ "$(tip a.git refs/heads/main)" = "$main" ]
 expect "and the replacement's checkpoint and main are unchanged" $? 0
 Y=$(cat "$W/new")
+B=$(as b claim path:b); export B
+printf '#!/bin/sh\nAGENT_ID=$B python3 "$CLAIM" release path:b\n' > "$W/lose-b"; chmod +x "$W/lose-b"
+# One identity holds both claims, and loses the second one during the push.
+as "$Y" release T; as "$B" release path:b
+B=$(AGENT_ID=b python3 - <<'PY'
+import os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+owner = c.identity("b")
+assert c.take("T", owner, 1800)[0] and c.take("path:b", owner, 1800)[0]
+print(owner)
+PY
+); was=$(refs)
+faulty "$B" before "$W/lose-b" python3 "$CP" save T path:b --meta "$W/meta.json" >/dev/null; expect "a save is refused if any of its claims is lost during the push" $? 1
+[ "$(refs)" = "$was" ]; expect "and adds no checkpoint" $? 0
+Y=$B
+printf '#!/bin/sh\ngrep -q refs/checkpoints/ && for r in $(git for-each-ref --format="%%(refname)" refs/checkpoints/ | tail -n 1); do git update-ref -d "$r"; done\n' > ../a.git/hooks/post-receive
+chmod +x ../a.git/hooks/post-receive
+out=$(cp_as "$Y" save T --meta "$W/meta.json"); [ $? = 2 ] && [ -z "$out" ] && grep -q "reading it back failed" "$W/err"
+expect "save fails and prints no id if the checkpoint can't be read back" $? 0
+rm ../a.git/hooks/post-receive
+
+# A push that takes longer than git's usual limit, which is shortened here
+printf '#!/bin/sh\ngrep -q refs/checkpoints/ && sleep 4\nexit 0\n' > ../a.git/hooks/pre-receive; chmod +x ../a.git/hooks/pre-receive
+AGENT_ID=$Y python3 - >/dev/null 2>"$W/err" <<'PY'; expect "a slow upload can finish while the claim is live" $? 0
+import os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CP"]))
+import checkpoint as c
+real = c.claim.git
+c.claim.git = lambda *args, limit=2, **kw: real(*args, limit=limit, **kw)
+sys.argv = ["checkpoint.py", "save", "T", "--meta", os.environ["W"] + "/meta.json"]
+c.main()
+PY
+rm ../a.git/hooks/pre-receive
+
+git tag -a -m t local-tag HEAD 2>/dev/null || git -c user.name=t -c user.email=t@t tag -a -m t local-tag HEAD
+git config push.followTags true; cp_as "$Y" save T --meta "$W/meta.json" >/dev/null
+[ $? = 0 ] && [ -z "$(git ls-remote --tags origin)" ]; expect "save sends no local tags" $? 0; git config --unset push.followTags
 
 # A save doesn't change when the claim expires, so it can't shorten the harness's renewals.
 expiry() { as - list | awk -F '\t' '$1 == "T" {printf "%d", $3}'; }
 was=$(expiry); cp_as "$Y" save T --meta "$W/meta.json" >/dev/null; now=$(expiry)
 [ $((now - was)) -le 1 ] && [ $((was - now)) -le 1 ]; expect "save keeps the claim's expiry" $? 0
 
-# Corruption in remote mode
-good=$(tip a.git "$K")
-junk=$(git -C ../a.git -c user.name=t -c user.email=t@t commit-tree -p "$good" -m junk "$good^{tree}")
-git -C ../a.git update-ref "$K" "$junk"
+# Corruption in remote mode. One bad checkpoint must not affect the others.
+others_work() {
+  cp_as - verify T "$good"; expect "an older checkpoint still passes verify" $? 0
+  git stash -q -u; git checkout -q -f main; as "$Y" release T; Y=$(as y claim T)
+  cp_as "$Y" resume T "$good" >/dev/null; expect "it can be resumed" $? 0
+  id=$(cp_as "$Y" save T --meta "$W/meta.json") && cp_as - verify T "$id"; expect "and a new save works" $? 0
+}
+good=$(newest); echo unique > unique
+junk=$(git -C ../a.git -c user.name=t -c user.email=t@t commit-tree -m junk "$good^{tree}")
+git -C ../a.git update-ref "$K/9000000000000-$junk" "$junk"
 cp_as - list T >/dev/null; expect "list fails when a checkpoint has no metadata" $? 1
-cp_as - verify "$junk"; [ $? = 1 ] && grep -q "last complete checkpoint is $good" "$W/err"; expect "verify fails and names the last complete one" $? 0
-git -C ../a.git update-ref "$K" "$good"
-blob=$(git rev-parse "$good:kept"); object=objects/${blob:0:2}/${blob:2}
+cp_as - verify T "$junk"; [ $? = 1 ] && grep -q "last complete checkpoint is $good" "$W/err"; expect "verify fails and names the last complete one" $? 0
+others_work
+git -C ../a.git update-ref -d "$K/9000000000000-$junk"
+good=$(newest); echo only-here > only-here; bad=$(cp_as "$Y" save T --meta "$W/meta.json")
+blob=$(git rev-parse "$bad:only-here"); object=objects/${blob:0:2}/${blob:2}
 mkdir "$W/packs"; mv ../a.git/objects/pack/* "$W/packs" 2>/dev/null
 for p in "$W"/packs/*.pack; do [ -e "$p" ] && git -C ../a.git unpack-objects -q < "$p"; done
 mv "../a.git/$object" "$W/blob"; expect "the test removes a file's content from the remote" $? 0
-cp_as - verify "$good"; expect "verify fails for it, although this clone has the content" $? 2
-cp_as "$Y" resume T "$good" >/dev/null; expect "and resume fails" $? 2
-mv "$W/blob" "../a.git/$object"; cp_as - verify "$good"; expect "verify passes once it is back" $? 0
+cp_as - verify T "$bad"; [ $? = 1 ] && grep -q "last complete checkpoint is $good" "$W/err"
+expect "verify fails for it, although this clone has the content" $? 0
+rm only-here; others_work; as "$Y" release T; Y=$(as y claim T)
+git stash -q -u; cp_as "$Y" resume T "$bad" >/dev/null; expect "the damaged one can't be resumed" $? 1
+mv "$W/blob" "../a.git/$object"; cp_as - verify T "$bad"; expect "verify passes once the content is back" $? 0
+
+# An edit in the same second as the index write, with the same size
+git checkout -q -f main; echo x=5 > kept; git add kept; commit five; echo x=6 > kept; sleep 1
+id=$(cp_as "$Y" save T --meta "$W/meta.json"); [ "$(git show "$id:kept")" = x=6 ]; expect "save notices an edit made just after the index was written" $? 0
 
 # Content that a commit can't hold
-git init -q nested; (cd nested && commit n)
-cp_as "$Y" save T --meta "$W/meta.json" >/dev/null; expect "a nested repository is refused" $? 2; rm -rf ./nested
-echo '*.big filter=lfs' > .gitattributes; echo x > a.big
-cp_as "$Y" save T --meta "$W/meta.json" >/dev/null; expect "a Git LFS file is refused" $? 2; rm .gitattributes a.big
+missing() { cp_as - show T "$1" | python3 -c 'import json, sys; print(*json.load(sys.stdin)["not_included"])'; }
+printf '*.big filter=lfs\n' > .gitattributes; echo x > committed.big; git init -q sub; (cd sub && commit n); git init -q empty
+git add .gitattributes committed.big sub 2>/dev/null; commit "LFS file and submodule"
+echo x > new.big; git init -q " nested"; (cd " nested" && commit n)
+git update-index --skip-worktree deleted; echo hidden > deleted; git update-index --assume-unchanged renamed; echo hidden >> renamed
+echo rest > rest; echo ignored > ignored; git add -f ignored
+id=$(cp_as "$Y" save T --meta "$W/meta.json"); expect "save keeps the rest when a commit can't hold everything" $? 0
+grep -q '"committed.big"' "$W/err"; expect "and warns" $? 0
+[ "$(missing "$id")" = " nested committed.big deleted empty new.big renamed sub" ]; expect "and lists what is missing" $? 0
+[ "$(git show "$id:rest")" = rest ] && [ "$(git show "$id:deleted")" = two ]; expect "and has the other work" $? 0
+as "$Y" release T; Y=$(as y claim T); git clone -q ../a.git ../a-3; cd ../a-3 || exit 2
+# This filter fails for missing content unless it is told to skip it, as Git LFS does.
+git config filter.lfs.required true; git config filter.lfs.smudge '[ -n "$GIT_LFS_SKIP_SMUDGE" ] && cat'; git config filter.lfs.clean cat
+echo precious > ignored
+cp_as "$Y" resume T "$id" >/dev/null; [ $? = 2 ] && grep -q '"ignored"' "$W/err" && [ "$(cat ignored)" = precious ] && [ "$(git symbolic-ref --short HEAD)" = main ]
+expect "resume won't overwrite an ignored file, and names it" $? 0; rm ignored
+cp_as "$Y" resume T "$id" >/dev/null; [ $? = 0 ] && grep -q '"committed.big"' "$W/err" && [ "$(cat rest)" = rest ]
+expect "resume repeats the warning" $? 0
+git checkout -q -f main; git sparse-checkout set --no-cone /kept; mkdir outside; echo o > outside/new; echo changed > script
+id=$(cp_as "$Y" save T --meta "$W/meta.json"); [ $? = 0 ] && [ "$(git show "$id:outside/new" "$id:script")" = "$(printf 'o\nchanged')" ] && [ "$(git show "$id:renamed" | wc -l)" -eq 3 ]
+expect "save includes changes outside a sparse checkout, and keeps files that aren't checked out" $? 0
 
 O=$(as o claim U); other=$(cp_as "$O" save U --meta "$W/meta.json"); expect "another task can save" $? 0
 cp_as "$Y" drop T; expect "drop" $? 0
 cp_as - list T >/dev/null; expect "list fails when there are no checkpoints" $? 1
-as "$Y" check T && cp_as - verify "$other"; expect "drop keeps the claim and other tasks' checkpoints" $? 0
+as "$Y" check T && cp_as - verify U "$other"; expect "drop keeps the claim and other tasks' checkpoints" $? 0
 export CHECKPOINT_PREFIX=refs/heads/checkpoints/
-id=$(cp_as "$Y" save T --meta "$W/meta.json") && cp_as - verify "$id"; expect "checkpoints can live under refs/heads" $? 0
+id=$(cp_as "$Y" save T --meta "$W/meta.json") && cp_as - verify T "$id"; expect "checkpoints can live under refs/heads" $? 0
 unset CHECKPOINT_PREFIX
 
 # Folder mode, with a remote that records what every push sends
@@ -246,10 +320,10 @@ for step in bundle fsync rename-1 rename-2; do
   { AGENT_ID=$Y STEP=$step python3 "$W/killed.py" > "$W/out"; } 2>/dev/null
   rc=$?
   [ $rc = 137 ] && [ ! -s "$W/out" ] && [ "$(ls "$W/store" | wc -l)" -gt "$n" ]; expect "a save is killed at $step" $? 0
-  cp_as - list T >/dev/null; [ $? = 1 ] && grep -q "last complete one is $good" "$W/err"; expect "and list reports it and names the last complete one" $? 0
-  cp_as - verify "$good"; expect "which is still complete" $? 0
+  cp_as - list T >/dev/null; [ $? = 1 ] && grep -q "last complete checkpoint is $good" "$W/err"; expect "and list reports it and names the last complete one" $? 0
+  cp_as - verify T "$good"; expect "which is still complete" $? 0
   partial=$(ls "$W/store" | sort -t- -k2,2n | tail -n 1 | sed 's/^[^-]*-[^-]*-\([^.]*\).*/\1/')
-  [ "$partial" != "$good" ] && cp_as - verify "$partial"; expect "the partial one fails" $? 1
+  [ "$partial" != "$good" ] && cp_as - verify T "$partial"; expect "the partial one fails" $? 1
 done
 next=$(cp_as "$Y" save T --meta "$W/meta.json"); expect "the next save works" $? 0
 
@@ -259,12 +333,12 @@ AGENT_ID=$Y python3 - >/dev/null 2>"$W/err" <<'PY'; expect "a claim lost during 
 import os, sys
 sys.path.insert(0, os.path.dirname(os.environ["CP"]))
 import checkpoint as c
-real = c.Folder.read_bundle
-def lose(self, bundle, *args):
-    if bundle.endswith(".tmp"):
+real = c.read_from
+def lose(repo, source, *args):
+    if source[0].endswith(".tmp"):
         c.claim.release("T", os.environ["AGENT_ID"])
-    return real(self, bundle, *args)
-c.Folder.read_bundle = lose
+    return real(repo, source, *args)
+c.read_from = lose
 sys.argv = ["checkpoint.py", "save", "T", "--meta", os.environ["W"] + "/meta.json"]
 try:
     c.main()
@@ -279,7 +353,7 @@ git checkout -q -f main; git clean -qfd
 fails() { # name
   cp_as "$Y" resume T "$next" >/dev/null; [ $? = 1 ] && grep -q "last complete checkpoint is $good" "$W/err" && [ "$(git symbolic-ref --short HEAD)" = main ]
   expect "resume fails for $1, and names the last complete one" $? 0
-  cp_as - verify "$next"; expect "and verify fails" $? 1
+  cp_as - verify T "$next"; expect "and verify fails" $? 1
 }
 cp "$bundle" "$W/copy"; cp "$manifest" "$W/copy.json"
 python3 - "$bundle" <<'PY'
@@ -301,9 +375,30 @@ rm "$manifest"; fails "a missing manifest"
 cp "$W/copy.json" "$manifest"; cp_as "$Y" resume T "$next" >/dev/null; expect "resume works once the files are back" $? 0
 
 O=$(as o claim U); other=$(cp_as "$O" save U --meta "$W/meta.json")
+AGENT_ID=$Y python3 - 2>"$W/err" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.environ["CP"]))
+import checkpoint as c
+real = c.check_claims
+def late(*args):
+    """Let another agent take the claim and save, just after the check."""
+    real(*args)
+    c.claim.release("T", os.environ["AGENT_ID"])
+    new = c.claim.identity("new")
+    c.claim.take("T", new, 1800)
+    with open(os.environ["W"] + "/newer", "w") as f:
+        subprocess.run([sys.executable, os.environ["CP"], "save", "T", "--meta", os.environ["W"] + "/meta.json"],
+                       env={**os.environ, "AGENT_ID": new}, stdout=f)
+    with open(os.environ["W"] + "/new", "w") as f:
+        f.write(new)
+c.check_claims = late
+sys.argv = ["checkpoint.py", "drop", "T"]
+c.main()
+PY
+Y=$(cat "$W/new"); cp_as - verify T "$(cat "$W/newer")"; expect "a stale drop keeps the replacement's checkpoint" $? 0
 cp_as "$Y" drop T; expect "drop deletes the task's files" $? 0
 ls "$W/store" | grep -q "^$(key T)"; expect "including partial ones" $? 1
-cp_as - verify "$other"; expect "but not another task's" $? 0
+cp_as - verify U "$other"; expect "but not another task's" $? 0
 mv "$W/b.git" "$W/gone"
 cp_as "$O" save U --meta "$W/meta.json" >/dev/null; expect "save fails when it can't check the claim" $? 2
 mv "$W/gone" "$W/b.git"

@@ -85,7 +85,7 @@ A checkpoint is a copy of unfinished work, stored apart from main where it survi
 checkpoint.py save T-014 path:hw/pcb/main.kicad_pcb --meta status.json
 ```
 
-`status.json` holds the task's status, the checks run with their exit codes, the known failures and the next action. The project sets `CHECKPOINT_TO`, and `save` fails without it. If `save` fails, the work is not saved. Report the blocker, and don't send the work anywhere else.
+`status.json` holds the task's status, the checks run with their exit codes, the known failures and the next action. The project sets `CHECKPOINT_TO`, and `save` fails without it. If `save` fails, the work is not saved. Report the blocker, and don't send the work anywhere else. If `save` warns that it couldn't include some files, name them in the stop report.
 
 To continue a task, take a new claim, find the checkpoint with `checkpoint.py list T-014`, and run `checkpoint.py resume T-014 <id>` in a clean clone. If the checkpoint is missing or corrupt, choose an older one by its id or start again. A checkpoint is not an approval, a merge or a claim. Before publishing, update to current main, check the task's dependencies and contracts again, re-run every gate and get a new verification. Run `checkpoint.py drop T-014` after the merge, while the claim is still live.
 
