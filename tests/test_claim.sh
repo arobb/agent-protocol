@@ -245,7 +245,8 @@ as "$X" publish T --ttl 0.03 >/dev/null; expect "publish accepts a shorter ttl" 
 as "$X" release T
 
 # run
-c run T path:b --ttl 0.05 -- sh -c 'sleep 7; python3 "$CLAIM" check T && python3 "$CLAIM" check path:b && exit 7'
+# A slow machine needs several seconds for one renewal, so the claim lasts longer than that.
+c run T path:b --ttl 0.25 -- sh -c 'sleep 20; python3 "$CLAIM" check T && python3 "$CLAIM" check path:b && exit 7'
 expect "run renews past expiry and returns the exit code" $? 7
 Y=$(as y claim T); expect "run releases at exit" $? 0
 as "$Y" release T

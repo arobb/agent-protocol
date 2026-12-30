@@ -9,13 +9,14 @@ Run it inside a full clone of the project. It uses the claim.py in the folder ab
 own, and never runs or checks out files from a requested commit.
 
 The request's id is a UUID that the agent chooses. It gets its own ref on the remote before
-the action starts, so sending the same request again returns the recorded result instead of
-repeating the action. A run that starts after the request's wait, counted from
-REQUESTED_AT, does nothing, and no run sends a write after it. A write that was already
-sent can still arrive.
+the action starts, so sending the same request again never repeats the action. It returns
+the recorded result, after checking that a successful request's claims are still held. A
+run that starts after the request's wait, counted from REQUESTED_AT, does nothing, and no
+run takes, renews or publishes after it. A write that was already sent can still arrive.
 
 Environment: REQUESTED_AT (required, when the request was sent, like 2027-01-01T00:00:00Z),
-BROKER_BRANCH (where publish pushes, main), BROKER_PREFIX (refs/broker/), and the
+BROKER_BRANCH (where publish pushes, main), BROKER_PROTECTED (paths that publish refuses to
+change, "claim.py hosted .github", or none), BROKER_PREFIX (refs/broker/), and the
 CLAIM_REMOTE and CLAIM_PREFIX that claim.py reads.
 """
 import calendar
@@ -38,6 +39,7 @@ claim = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(claim)
 
 BRANCH = os.environ.get("BROKER_BRANCH") or "main"
+PROTECTED = os.environ.get("BROKER_PROTECTED") or "claim.py hosted .github"
 RECORDS = os.environ.get("BROKER_PREFIX") or "refs/broker/"
 MARKER = "/claim-request"
 OUTCOMES = ["ok", "refused", "unknown", "invalid"]   # the index is the exit code
@@ -186,6 +188,12 @@ def publish(commit, resources, owner, ttl):
         raise
     if claim.git("cat-file", "-t", commit) != "commit":
         return 1, "", "refused: the requested object is not a commit"
+    tip = claim.branch_tip("refs/heads/" + BRANCH)
+    if tip and PROTECTED != "none":
+        changed = claim.git("diff-tree", "-r", "--name-only", "--no-renames", tip, commit,
+                            "--", *PROTECTED.split())
+        if changed:
+            return 1, "", f"refused: a person has to merge changes to {changed!r}"
     home = os.getcwd()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         claim.git("worktree", "prune")   # forget the worktrees of earlier requests
@@ -211,6 +219,10 @@ def perform(request, owner):
         return claim_all(resources, owner, ttl)
     if action == "publish":
         return publish(request["commit"], resources, owner, ttl)
+    if action == "release":
+        # A claim that is still being taken checks this mark after its last write. Either it
+        # sees the mark and gives up, or its claims landed first and are released below.
+        claim.swap(released(owner), "", record(request, {}))
     one = {"renew": lambda r: claim.renew(r, owner, ttl),
            "check": lambda r: claim.held_by(claim.current(r)[1], owner),
            "release": lambda r: claim.release(r, owner)}[action]
@@ -224,11 +236,16 @@ def digest(request):
     return hashlib.sha256(json.dumps(same, sort_keys=True).encode()).hexdigest()
 
 
-def confirm(request, owner, done):
+def released(owner):
+    """The ref that marks an identity as released."""
+    return RECORDS + "released-" + hashlib.sha256(owner.encode()).hexdigest()[:20]
+
+
+def confirm(request, owner, done, repeated=False):
     """Check that a successful action's claims are still held.
 
     Returns (exit code, output, error, earliest expiry or None). A publish stays ok without
-    its claims, because main has already changed.
+    its claims, because the branch has already changed. A repeated request releases nothing.
     """
     action = request["action"]
     if done[0] or action not in ("claim", "renew", "check", "publish"):
@@ -236,6 +253,8 @@ def confirm(request, owner, done):
     try:
         claims = {r: claim.current(r)[1] for r in request["resources"]}
         lost = [r for r in claims if not claim.held_by(claims[r], owner)]
+        if action == "claim" and not lost and not repeated and claim.remote_refs(released(owner)):
+            lost = list(claims)      # the agent gave up while the claims were being taken
         if not lost:
             return *done, min(c["expires"] for c in claims.values())
         code, error = 1, "refused: this identity no longer holds " + ", ".join(lost)
@@ -243,9 +262,9 @@ def confirm(request, owner, done):
         code, error = 2, f"the claims couldn't be read after the action: {e}"
     if action == "publish":
         return 0, done[1], error, None
-    if action == "claim" and code == 1:
+    if action == "claim" and code == 1 and not repeated:
         return *give_up(request["resources"], owner, code, error), None
-    return code, owner if action == "claim" else "", error, None
+    return code, owner if action == "claim" and code == 2 else "", error, None
 
 
 def record(request, result, *parent):
@@ -257,13 +276,17 @@ def record(request, result, *parent):
 
 
 def replay(request, ref):
-    """The recorded result of an earlier run of the same request."""
+    """The result of an earlier run of the same request, if its claims are still held."""
     try:
         earlier = claim.read(ref, claim.remote_refs(ref)[ref])
         if earlier["request"] != digest(request):
             return make_result(request["id"], 3, "", "invalid: a different request already used "
                                "this id, so nothing ran")
         result = earlier["result"]
+        if result["exit"] == 0:
+            owner = result["output"] if request["action"] == "claim" else request.get("identity")
+            result = make_result(request["id"], *confirm(
+                request, owner, (0, result["output"], result["error"]), repeated=True))
     except Exception as e:
         result = make_result(request["id"], 2, "", "an earlier run handled this request, but its "
                              f"result can't be read: {e}")
