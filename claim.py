@@ -251,9 +251,10 @@ def publish(resources, owner, ttl, branch, changes=None):
             # The push changes everything or nothing, so one claim shows that it succeeded.
             if not any(m and c["published"] == operation for m, (_, c) in zip(mine, claims)):
                 now = state()
-                if not all(mine) and (now == new_refs if changes else now and contains(now, head)):
-                    raise Error("lost a claim, but the remote already has the change, "
-                                "so this push or another agent's may have made it")
+                # Another agent may have moved the refs on since, so any change counts.
+                if not all(mine) and (now != old if changes else now and contains(now, head)):
+                    raise Error("lost a claim, and the refs have changed since, "
+                                "so this push may have succeeded")
                 if now == tip and [sha for sha, _ in claims] == list(before.values()):
                     raise                # nothing changed, so this was a real failure
                 continue
@@ -264,8 +265,14 @@ def publish(resources, owner, ttl, branch, changes=None):
 
 
 def release(resource, owner):
-    sha, claim = current(resource)
-    return bool(claim) and claim["owner"] == owner and swap(ref_for(resource), sha, "")
+    """Free a claim. False if the owner doesn't have it."""
+    for _ in range(3):   # a renewal by the same owner can change the ref first
+        sha, claim = current(resource)
+        if not claim or claim["owner"] != owner:
+            return False
+        if swap(ref_for(resource), sha, ""):
+            return True
+    raise Error(f"{resource} kept changing during release")
 
 
 def stop(child, grace):

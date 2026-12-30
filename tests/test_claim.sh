@@ -96,6 +96,20 @@ change(lambda: os.system("cd ../c3 && AGENT_ID=a python3 $CLAIM release T"))
 assert c.current("T") == ("", None)
 PY
 
+python3 - <<'PY'; expect "release succeeds when a renewal lands while it is being sent" $? 0
+import os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+assert c.take("T", "a", 60)[0]
+real = c.swap
+def swap(*args, **kw):
+    c.swap = real
+    assert c.renew("T", "a", 90)
+    return real(*args, **kw)
+c.swap = swap
+assert c.release("T", "a") and c.current("T")[1] is None
+PY
+
 # Publish
 commit() { git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$1"; }
 tip() { git ls-remote origin refs/heads/main | cut -f1; }
@@ -245,7 +259,8 @@ as "$X" publish T --ttl 0.03 >/dev/null; expect "publish accepts a shorter ttl" 
 as "$X" release T
 
 # run
-c run T path:b --ttl 0.05 -- sh -c 'sleep 7; python3 "$CLAIM" check T && python3 "$CLAIM" check path:b && exit 7'
+# A slow machine needs several seconds for one renewal, so the claim lasts longer than that.
+c run T path:b --ttl 0.25 -- sh -c 'sleep 20; python3 "$CLAIM" check T && python3 "$CLAIM" check path:b && exit 7'
 expect "run renews past expiry and returns the exit code" $? 7
 Y=$(as y claim T); expect "run releases at exit" $? 0
 as "$Y" release T

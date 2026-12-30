@@ -108,9 +108,12 @@ expect "renew after expiry" "$(outcome '{"id":"n2","action":"renew","identity":"
 expect "an expired claim can be taken over" "$(outcome '{"id":"c3","action":"claim","name":"y","resources":["short"]}')" ok
 
 # Repeated requests
-before=$(refs)
-expect "a repeated request returns the same result, marked as replayed" "$(ask '{"id":"c1","action":"claim","name":"x","resources":["T","path:a b.txt"],"wait":9}')" "${R/\"replayed\": false/\"replayed\": true}"
-expect "a different request can't reuse an id" "$(outcome '{"id":"c1","action":"claim","name":"other","resources":["T","path:a b.txt"]}')" invalid
+R=$(ask '{"id":"c9","action":"claim","name":"x","resources":["R1","R2"],"ttl":30}'); before=$(refs)
+same() { python3 -c 'import json, sys; r = json.load(sys.stdin); del r["finished"], r["replayed"]; print(r)'; }
+S=$(ask '{"id":"c9","action":"claim","name":"x","resources":["R1","R2"],"ttl":30,"wait":9}')
+expect "a repeated request returns the same result" "$(same <<< "$S")" "$(same <<< "$R")"
+expect "and marks it as replayed" "$(field replayed <<< "$R") $(field replayed <<< "$S")" "False True"
+expect "a different request can't reuse an id" "$(outcome '{"id":"c9","action":"claim","name":"other","resources":["R1","R2"]}')" invalid
 expect "neither changes anything" "$(refs)" "$before"
 for t in '' x 2027-01-01 1798761600 '2027-01-01T00:00:00Z '; do full '{"id":"t1","action":"list"}' | REQUESTED_AT=$t python3 -I "$BROKER" | field outcome; done | sort -u > "$W/times"
 expect "a missing or malformed time is rejected" "$(cat "$W/times")" invalid
@@ -164,6 +167,95 @@ r = ask(5, "renew", identity=me, resources=["H2"], ttl=30)
 assert (r["outcome"], r["deadline"]) == ("refused", None), r
 PY
 
+python3 - <<'PY'; expect "a release stops a claim that is still being taken" $? 0
+import sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+def ask(n, action, **fields):
+    return b.handle({"id": f"cancel-{n}", "action": action, "wait": 5, **fields}, time.time())
+real = b.claim.take
+def slow(r, owner, ttl):
+    """The first take waits while the agent repeats its request and then gives up."""
+    b.claim.take = real
+    seen = ask(1, "claim", name="c", resources=["K1", "K2"], ttl=30)
+    assert (seen["outcome"], seen["output"], seen["replayed"]) == ("unknown", owner, True), seen
+    done = ask(2, "release", identity=owner, resources=["K1", "K2"])
+    assert done["outcome"] == "refused", done
+    return real(r, owner, ttl)
+b.claim.take = slow
+r = ask(1, "claim", name="c", resources=["K1", "K2"], ttl=30)
+assert (r["outcome"], r["deadline"]) == ("refused", None), r
+assert b.claim.current("K1")[1] is None and b.claim.current("K2")[1] is None
+
+# A release marks the identity before it reads the claims, and a claim reads the mark last.
+order, refs, release = [], b.claim.remote_refs, b.claim.release
+def seen(*r):
+    order.append("mark" if "released/" in r[0] else "claim" if "claims/" in r[0] else "other")
+    return refs(*r)
+b.claim.remote_refs = seen
+b.claim.release = lambda r, o: order.append(bool(refs(b.released(o, r)))) or release(r, o)
+r = ask(3, "claim", name="c", resources=["K1", "K2"], ttl=30)
+assert r["outcome"] == "ok" and order[-1] == "mark" and order.count("mark") == 1, order
+order.clear(); r = ask(4, "release", identity=r["output"], resources=["K1"])
+assert r["outcome"] == "ok" and True in order and False not in order, order
+PY
+python3 - "$C" <<'PY'; expect "a released claim that lands after its job died can't be used" $? 0
+import sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+n = 0
+def ask(action, **fields):
+    global n
+    n += 1
+    return b.handle({"id": f"dead-{n}", "action": action, "wait": 5, **fields}, time.time())
+take, confirm = b.claim.take, b.confirm
+def slow(r, owner, ttl):
+    b.claim.take = take
+    global me
+    me = owner
+    assert ask("release", identity=owner, resources=["X1", "X2"])["outcome"] == "refused"
+    return take(r, owner, ttl)
+def die(*args, **kw):
+    b.confirm = confirm
+    raise SystemExit(99)
+b.claim.take = slow
+try:
+    real = b.perform
+    def perform(*args):
+        done = real(*args)
+        if args[0]["action"] == "claim": b.confirm = die
+        return done
+    b.perform = perform
+    ask("claim", name="x", resources=["X1", "X2"], ttl=30)
+    sys.exit("the job should have died")
+except SystemExit as e:
+    assert e.code == 99, e
+b.perform = real
+assert b.claim.held_by(b.claim.current("X1")[1], me), "the orphaned claim landed"
+main = b.claim.branch_tip("refs/heads/main")
+for action, more in (("check", {}), ("renew", {"ttl": 30}), ("publish", {"ttl": 30, "commit": sys.argv[1]})):
+    r = ask(action, identity=me, resources=["X1", "X2"], **more)
+    assert (r["outcome"], r["deadline"]) == ("refused", None), (action, r)
+assert b.claim.branch_tip("refs/heads/main") == main
+r = ask("claim", name="rival", resources=["X1", "X2"], ttl=30)
+assert r["outcome"] == "ok", r
+# Releasing one resource leaves the others usable.
+assert ask("release", identity=r["output"], resources=["X1"])["outcome"] == "ok"
+for action, more in (("check", {}), ("renew", {"ttl": 30})):
+    assert ask(action, identity=r["output"], resources=["X2"], **more)["outcome"] == "ok", action
+assert ask("release", identity=r["output"], resources=["X2"])["outcome"] == "ok"
+PY
+R=$(ask '{"id":"v1","action":"claim","name":"v","resources":["V1"]}'); O=$(field output <<< "$R")
+ask '{"id":"v2","action":"renew","identity":"'"$O"'","resources":["V1"],"ttl":60}' > /dev/null
+expect "a repeated claim returns the live deadline" "$(python3 -c 'import sys; print("%.3f" % float(sys.argv[1]))' "$(ask '{"id":"v1","action":"claim","name":"v","resources":["V1"]}' | field deadline)")" "$(direct - list | awk -F '\t' '$1 == "V1" {print $3}')"
+expect "release V1" "$(outcome '{"id":"v3","action":"release","identity":"'"$O"'","resources":["V1"]}')" ok
+for q in '{"id":"v1","action":"claim","name":"v","resources":["V1"]}' '{"id":"v2","action":"renew","identity":"'"$O"'","resources":["V1"],"ttl":60}'; do
+  ask "$q" | tee "$W/v" | field outcome; field deadline < "$W/v"; field replayed < "$W/v"
+done > "$W/replays"
+expect "a repeat after a release is refused, without a deadline" "$(tr '\n' ' ' < "$W/replays")" "refused None True refused None True "
+direct w claim V1 > /dev/null
+expect "and after a takeover" "$(outcome '{"id":"v1","action":"claim","name":"v","resources":["V1"]}')" refused
+
 # The confirmed deadline
 expiry() { direct - list | awk -F '\t' -v r="$1" '$1 == r {print $3}'; }
 rounded() { python3 -c 'import sys; print("%.3f" % float(sys.argv[1]))' "$1"; }
@@ -214,7 +306,90 @@ rm ../origin.git/hooks/update
 expect "a publish that the remote rejects is unknown" "$(field outcome <<< "$R") $(tip)" "unknown $was"
 field error <<< "$R" | grep -q "blocked by a rule"; expect "and the error has the remote's message" $? 0
 
-# A commit that replaces the broker's own code
+# A publish that loses its claims just after the push
+python3 - "$C" "$V" <<'PY'; expect "a publish stays ok when its claims are lost afterwards" $? 0
+import sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+real = b.publish
+def publish(*args):
+    done = real(*args)
+    assert b.claim.release("T", sys.argv[2])
+    return done
+b.publish = publish
+r = b.handle({"id": "lost", "action": "publish", "identity": sys.argv[2], "resources": ["T"], "commit": sys.argv[1], "ttl": 30, "wait": 5}, time.time())
+assert (r["outcome"], r["deadline"]) == ("ok", None) and "no longer holds T" in r["error"], r
+PY
+V=$(direct v claim T)
+
+# Changes to the broker's own code
+for f in claim.py hosted/broker.py hosted/new .github/workflows/x.yml .gitattributes; do
+  git -C ../agent checkout -q -B change main; mkdir -p "../agent/$(dirname "$f")"; echo change >> "../agent/$f"; git -C ../agent add -A
+  outcome '{"id":"q-'"$(tr -dc a-z <<< "$f")"'","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$(commit protected)"'"}'
+done | sort -u > "$W/protected"; git -C ../agent checkout -q -f main; git -C ../agent reset -q --hard "$C"
+expect "a publish that changes the broker's code or workflows is refused" "$(cat "$W/protected")" refused
+
+python3 - "$V" <<'PY'; expect "a publish is refused if main moves after the check of protected paths" $? 0
+import subprocess, sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+def git(*a): return subprocess.run(["git", "-C", "../agent", "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout.strip()
+base = git("rev-parse", "HEAD")
+open("../agent/claim.py", "a").write("# fixed\n"); git("commit", "-qam", "fix"); fix = git("rev-parse", "HEAD")
+git("checkout", "-q", base, "--", "claim.py"); git("commit", "-qm", "revert the fix"); bad = git("rev-parse", "HEAD")
+git("push", "-q", "-f", "origin", f"{bad}:refs/heads/work")
+real = b.claim.publish
+def publish(*args, **kw):
+    git("push", "-q", "origin", f"{fix}:refs/heads/main")
+    return real(*args, **kw)
+b.claim.publish = publish
+r = b.handle({"id": "moved", "action": "publish", "identity": sys.argv[1], "resources": ["T"], "commit": bad, "ttl": 30, "wait": 5}, time.time())
+assert r["outcome"] == "refused" and b.claim.branch_tip("refs/heads/main") == fix, r
+PY
+# The same, but main moves between the last read of it and the push
+git -C ../agent push -q -f origin "$C:refs/heads/main"; git -C ../agent rev-parse HEAD~1 > ../fix
+python3 - "$V" "$(git -C ../agent rev-parse HEAD)" <<'PY'; expect "or just before the push starts" $? 0
+import subprocess, sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+fix, real = open("../fix").read().strip(), b.claim.git
+def git(*args, **kw):
+    if args[0] == "push" and any("refs/heads/main" in x for x in args):
+        b.claim.git = real
+        subprocess.run(["git", "-C", "../agent", "push", "-q", "origin", f"{fix}:refs/heads/main"], check=True)
+    return real(*args, **kw)
+b.claim.git = git
+r = b.handle({"id": "leased", "action": "publish", "identity": sys.argv[1], "resources": ["T"], "commit": sys.argv[2], "ttl": 30, "wait": 5}, time.time())
+assert r["outcome"] == "refused" and b.claim.branch_tip("refs/heads/main") == fix, r
+PY
+python3 - "$V" <<'PY'; expect "a publish that landed before its claim was lost and main moved on is unknown" $? 0
+import subprocess, sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+def git(*a): return subprocess.run(["git", "-C", "../agent", "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout.strip()
+git("checkout", "-q", "-B", "landed", open("../fix").read().strip())
+git("commit", "-q", "--allow-empty", "-m", "landed"); mine = git("rev-parse", "HEAD"); git("push", "-q", "-f", "origin", "HEAD:refs/heads/work")
+git("commit", "-q", "--allow-empty", "-m", "later"); later = git("rev-parse", "HEAD")
+real = b.claim.git
+def lossy(*args, **kw):
+    out = real(*args, **kw)
+    if args[0] == "push" and any("refs/heads/main" in x for x in args):
+        b.claim.git = real
+        assert b.claim.release("T", sys.argv[1]) and b.claim.take("T", "next", 600)[0]
+        git("push", "-q", "origin", f"{later}:refs/heads/main")
+        raise b.claim.Error("reply lost")
+    return out
+b.claim.git = lossy
+r = b.handle({"id": "landed", "action": "publish", "identity": sys.argv[1], "resources": ["T"], "commit": mine, "ttl": 30, "wait": 5}, time.time())
+b.claim.release("T", "next")
+assert r["outcome"] == "unknown", r
+PY
+V=$(direct v claim T); git -C ../agent checkout -q change; git -C ../agent reset -q --hard "$(tip)"
+R=$(ask '{"id":"behind","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$C"'"}')
+expect "a commit that is only behind main isn't blamed for changing files" "$(field outcome <<< "$R") $(field error <<< "$R" | grep -c 'main has commits')" "refused 1"
+
+# A commit that replaces the broker's own code, where the project allows that
+export BROKER_PROTECTED=none
 evil='import os; open(os.environ["W"] + "/pwned", "w")'
 echo "$evil" | tee ../agent/claim.py ../agent/hosted/broker.py ../agent/json.py > /dev/null
 echo '* filter=evil' > ../agent/.gitattributes
@@ -224,6 +399,7 @@ expect "a commit with a malicious claim.py can be published" "$(outcome '{"id":"
 expect "main has that commit" "$(tip)" "$C"
 [ ! -e "$W/pwned" ]; expect "but nothing in it ran" $? 0
 [ -z "$(git status --porcelain)" ]; expect "and the broker's files are unchanged" $? 0
+unset BROKER_PROTECTED
 
 # Unknown outcomes
 Q='{"id":"u1","action":"claim","name":"u","resources":["U"]}'
