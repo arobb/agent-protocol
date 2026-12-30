@@ -251,7 +251,8 @@ def publish(resources, owner, ttl, branch, changes=None):
             # The push changes everything or nothing, so one claim shows that it succeeded.
             if not any(m and c["published"] == operation for m, (_, c) in zip(mine, claims)):
                 now = state()
-                if not all(mine) and (now == new_refs if changes else now and contains(now, head)):
+                # Another agent may have moved the refs on since, so any change counts.
+                if not all(mine) and (now != old if changes else now and contains(now, head)):
                     raise Error("lost a claim, but the remote already has the change, "
                                 "so this push or another agent's may have made it")
                 if now == tip and [sha for sha, _ in claims] == list(before.values()):

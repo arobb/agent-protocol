@@ -300,7 +300,35 @@ b.claim.publish = publish
 r = b.handle({"id": "moved", "action": "publish", "identity": sys.argv[1], "resources": ["T"], "commit": bad, "ttl": 30, "wait": 5}, time.time())
 assert r["outcome"] == "refused" and b.claim.branch_tip("refs/heads/main") == fix, r
 PY
-git -C ../agent reset -q --hard HEAD~1
+# The same, but main moves after git has checked it and before git sends the push
+git -C ../agent push -q -f origin "$C:refs/heads/main"; git -C ../agent rev-parse HEAD~1 > ../fix
+printf '#!/bin/sh\nexec git --git-dir="$W/origin.git" update-ref refs/heads/main "$(cat "$W/fix")"\n' > ../move; chmod +x ../move
+Q='{"id":"leased","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$(git -C ../agent rev-parse HEAD)"'"}'
+R=$(full "$Q" | REQUESTED_AT=$(now) "$ROOT/tests/git_faults.sh" before "$W/move" sh -c 'PATH="$W/skip:$PATH" exec python3 -I "$1"' sh "$BROKER")
+[ "$(field outcome <<< "$R")" != ok ] && [ "$(tip)" = "$(cat ../fix)" ]; expect "or while the push is being sent" $? 0
+python3 - "$V" <<'PY'; expect "a publish that landed before its claim was lost and main moved on is unknown" $? 0
+import subprocess, sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+def git(*a): return subprocess.run(["git", "-C", "../agent", "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout.strip()
+git("checkout", "-q", "-B", "landed", open("../fix").read().strip())
+git("commit", "-q", "--allow-empty", "-m", "landed"); mine = git("rev-parse", "HEAD"); git("push", "-q", "-f", "origin", "HEAD:refs/heads/work")
+git("commit", "-q", "--allow-empty", "-m", "later"); later = git("rev-parse", "HEAD")
+real = b.claim.git
+def lossy(*args, **kw):
+    out = real(*args, **kw)
+    if args[0] == "push" and any("refs/heads/main" in x for x in args):
+        b.claim.git = real
+        assert b.claim.release("T", sys.argv[1]) and b.claim.take("T", "next", 600)[0]
+        git("push", "-q", "origin", f"{later}:refs/heads/main")
+        raise b.claim.Error("reply lost")
+    return out
+b.claim.git = lossy
+r = b.handle({"id": "landed", "action": "publish", "identity": sys.argv[1], "resources": ["T"], "commit": mine, "ttl": 30, "wait": 5}, time.time())
+b.claim.release("T", "next")
+assert r["outcome"] == "unknown", r
+PY
+V=$(direct v claim T); git -C ../agent checkout -q change; git -C ../agent reset -q --hard "$(tip)"
 R=$(ask '{"id":"behind","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$C"'"}')
 expect "a commit that is only behind main isn't blamed for changing files" "$(field outcome <<< "$R") $(field error <<< "$R" | grep -c 'main has commits')" "refused 1"
 
