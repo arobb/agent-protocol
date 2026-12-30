@@ -102,6 +102,8 @@ Merge with `claim.py publish T-014 path:hw/pcb/main.kicad_pcb`, listing every cl
 - The verifier passed it.
 - The task still holds every claim it started with. `claim.py publish` updates main and the claims in one push that the remote rejects if any claim was lost, which stops a stalled task from overwriting its replacement's work.
 
+A merge that meets these conditions needs no human approval, unless `PROJECT.md` or invariant 1 requires one.
+
 `claim.py publish` protects main only from agents that use it. If agents can push to main directly, the harness must prevent that.
 
 ## 7. Contracts

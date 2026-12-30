@@ -96,6 +96,8 @@ Keep `AGENTS.md` to a few lines that tell each agent to read `PROTOCOL.md`, then
 
 Make building the checks, the contract generators and the access limits the first tasks, before any feature work.
 
+On GitHub, start from `.github/rulesets/protect-main.json`, and ask a human to import it. The README explains what it blocks.
+
 ## Step 6. Test the setup
 
 A rule counts only after a drill has exercised it. The second agent runs these drills:

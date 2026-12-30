@@ -47,6 +47,16 @@ checkpoint.py resume T-014 <id>
 
 Nothing is saved or sent until you set `CHECKPOINT_TO`. `checkpoint.py --help` describes what each destination receives.
 
+## Protect main on GitHub
+
+`.github/rulesets/protect-main.json` is a ruleset for GitHub. It requires a pull request, a branch that is up to date with main, and a passing `claim` check, and it blocks force pushes and deletion. It doesn't require an approval, so agents can merge verified work without a human.
+
+The file has no effect until a person with admin access imports it. In the repository, open Settings, then Rulesets, then New ruleset, and choose Import a ruleset. GitHub Free supports rulesets only on public repositories.
+
+In another project, replace `claim` with the name of a job that runs on every pull request. A job that is skipped by a path filter would block every merge that doesn't match it.
+
+While the ruleset is active, `claim.py publish` can't push to main. Push the task's branch with `claim.py publish --branch <branch>` and merge its pull request instead. GitHub doesn't check claims when it merges, so an agent can still merge without one.
+
 ## Tests
 
 ```
