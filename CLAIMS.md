@@ -51,8 +51,8 @@ A backend is supported only after it passes `tests/conformance.sh` against a rea
 | Backend | Claims | Publish | Supervision |
 |---|---|---|---|
 | `claim.py` over Git | Supported | Enforced for agents that use `claim.py publish`. Direct pushes to the target branch need separate access limits | Enforced for local commands |
-| Pull requests merged by the host | Same as the tool that holds the claims | Blocked, because the host doesn't check claims when it merges. A ruleset that requires passing checks protects the branch, but it isn't a claim fence | Same as the tool that holds the claims |
+| Pull requests merged by the host, the standard route | Same as the tool that holds the claims | Not enforced. The host requires passing checks and an up-to-date branch, but doesn't check claims. Section 6 of `PROTOCOL.md` describes the remaining risk | Same as the tool that holds the claims |
 | ChatGPT GitHub connector, by itself | Blocked. Its ref updates picked one winner in every race in a sandbox, but no claim tool uses them | Blocked, because the connector can't update two refs in one step | Blocked until a hard stop is demonstrated |
-| `hosted/broker.py`, which runs `claim.py` in a GitHub Actions job | Passes the shared tests against a local remote. Races through the ChatGPT connector gave one winner in a sandbox | Uses `claim.py publish`. Direct pushes to the target branch need separate access limits, which haven't been tested | Blocked until a hard stop is demonstrated |
+| `hosted/broker.py`, which runs `claim.py` in a GitHub Actions job | Passes the shared tests against a local remote. Races through the ChatGPT connector gave one winner in a sandbox | Optional. It uses `claim.py publish`, and needs a deploy key where main accepts only pull requests, which hasn't been tested | Blocked until a hard stop is demonstrated |
 
 Agents that can comment on a GitHub issue but can't run git send their requests to the broker. `hosted/README.md` has the setup, the request format and the limits.

@@ -71,7 +71,7 @@ The harness (the program that runs the agents) runs each task, from first edit t
 claim.py run T-014 path:hw/pcb/main.kicad_pcb -- ./do-task T-014
 ```
 
-`do-task` is the project's script that starts a worker, then a verifier, then runs `claim.py publish` to merge. List a `path:` claim for every unmergeable file the task touches. `claim.py` renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Agents never manage claims themselves. `CLAIMS.md` has the rules that any other claim tool must follow.
+`do-task` is the project's script that starts a worker, then a verifier, then merges as section 6 describes. List a `path:` claim for every unmergeable file the task touches. `claim.py` renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Agents never manage claims themselves. `CLAIMS.md` has the rules that any other claim tool must follow.
 
 1. Pick an `open` task whose dependencies are `done`. If the claim is refused, pick another.
 2. The worker reads the task and the contracts it touches, and other files only as needed.
@@ -96,17 +96,25 @@ A task waiting on a human holds no claim. The planner schedules nothing else on 
 The verifier sees the task, the diff, the contracts and the gate results. It does not see the worker's reasoning.
 The verifier returns pass, or fail with a reproducible reason. "Looks good" is not a result.
 
-Merge with `claim.py publish T-014 path:hw/pcb/main.kicad_pcb`, listing every claim the task started with. Merge only when all of these are true:
+Merge through a pull request:
 
-- The gates pass on current main plus this change.
+1. Push the change with `claim.py publish T-014 path:hw/pcb/main.kicad_pcb --branch <task branch>`, listing every claim the task started with. Open a pull request.
+2. Wait for the gates and the verifier to pass.
+3. Run `claim.py check` for each claim, then merge at once. Keep the claims until the merge finishes.
+
+An agent that can't run git pushes the branch with its own tools and sends `check` as `hosted/README.md` describes.
+
+Merge only when all of these are true:
+
+- The gates pass on current main plus this change. Set the host to require this, and to refuse direct pushes to main.
 - The verifier passed it.
-- The task still holds every claim it started with. `claim.py publish` updates main and the claims in one push that the remote rejects if any claim was lost, which stops a stalled task from overwriting its replacement's work.
+- The task still holds every claim it started with.
 
 A merge that meets these conditions needs no human approval, unless `PROJECT.md` or invariant 1 requires one.
 
-`claim.py publish` protects main only from agents that use it. If agents can push to main directly, the harness must prevent that.
+The host doesn't check claims when it merges. A worker that stalls after its last check can therefore still merge after another agent has taken over its task. Its branch has to contain current main and pass the gates, so the likely result is duplicate or outdated work, which a revert removes. If merging to main starts something that can't be undone, such as a deployment or an order, put a human approval in front of that step.
 
-If the host accepts changes to main only through pull requests, run `claim.py publish --branch <task branch>` with the same claims, open a pull request, run `claim.py check` for each claim, and then merge it. This route isn't fenced. The host doesn't check claims when it merges, so a stale worker can still merge after its last check. Passing checks on the pull request don't change that. Report publishing as unfenced while you use it. Keep the task under its claims until the merge finishes.
+Without a host that has pull requests, `claim.py publish` can push to main directly. It updates main and the claims in one push, which the remote rejects if any claim was lost. It protects main only from agents that use it.
 
 ## 7. Contracts
 

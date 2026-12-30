@@ -31,7 +31,7 @@ To upgrade, replace the copied files. Replacing them leaves your project-specifi
 
 ```
 claim.py run T-014 -- ./do-task T-014
-claim.py publish T-014    # inside do-task, to merge
+claim.py publish T-014 --branch task/T-014    # inside do-task, before a pull request
 claim.py list
 ```
 
@@ -56,7 +56,7 @@ The file has no effect until a person with admin access imports it. In the repos
 
 In another project, replace `claim` with the name of a job that runs on every pull request. If a path filter skips the whole workflow, the check stays pending and blocks the merge.
 
-While the ruleset is active, merge through pull requests as section 6 of `PROTOCOL.md` describes. Nobody has tested whether GitHub accepts `claim.py publish` to main when the same commit is the head of a pull request that passed its checks.
+Section 6 of `PROTOCOL.md` describes how agents merge while the ruleset is active, and the small risk that remains because GitHub doesn't check claims.
 
 ## Tests
 

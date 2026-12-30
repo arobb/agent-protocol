@@ -1,6 +1,6 @@
 # Claims for agents that can't run git
 
-An agent that can comment on a GitHub issue uses this broker to claim, renew, check, release and publish. Each comment starts a GitHub Actions job, which runs the project's own `claim.py` and replies with the result. The rules in `CLAIMS.md` apply.
+An agent that can comment on a GitHub issue uses this broker to claim, renew, check and release. Each comment starts a GitHub Actions job, which runs the project's own `claim.py` and replies with the result. The rules in `CLAIMS.md` apply. To merge, the agent opens a pull request and sends `check` for all its claims just before it merges, as section 6 of `PROTOCOL.md` describes.
 
 The broker passes the shared tests in `tests/conformance.sh`, except those for supervision, against a local repository. An earlier version ran on GitHub in a sandbox on 2026-12-29, where agents used it directly and through the ChatGPT connector.
 
@@ -9,9 +9,9 @@ The broker passes the shared tests in `tests/conformance.sh`, except those for s
 1. Copy `claim.py` to the root of the project and `broker.py` to `hosted/`.
 2. Copy `broker.yml` to `.github/workflows/` on the default branch. GitHub ignores it on other branches.
 3. Open an issue for requests, and set the repository variable `BROKER_ISSUE` to its number. The workflow ignores every comment until this is set.
-4. Limit who can push to the default branch, as described under "What makes publishing enforceable".
+4. Protect the default branch, for example with `.github/rulesets/protect-main.json`.
 
-The broker publishes only to the default branch. To use another branch, change `BROKER_BRANCH` in the workflow. A request can't choose the branch.
+The optional `publish` action publishes only to the default branch. To use another branch, change `BROKER_BRANCH` in the workflow. A request can't choose the branch.
 
 ## Requests
 
@@ -80,15 +80,17 @@ Replies took 15 to 32 seconds in a sandbox on 2026-12-29. GitHub can queue jobs 
 
 Renew when half of the `ttl` is left, which with the default leaves 15 minutes to retry. If no renewal is confirmed, stop work before the last confirmed `deadline`. Avoid a `ttl` near the 5-minute minimum, because one slow job can use it up.
 
-## What makes publishing enforceable
+## Optional: publish through the broker
 
-The broker publishes only while the identity holds its claims. This protects the target branch only if agents can't push there any other way. One setup that should enforce this:
+Most projects don't need this. Use pull requests unless a merge by a worker that lost its claim would be hard to undo.
+
+`publish` pushes a commit to the target branch only while the identity holds its claims. If the branch accepts only pull requests, GitHub rejects that push unless the broker has its own key. This setup should allow it, and stop agents from updating the branch in any other way:
 
 1. Add a deploy key with write access, and store its private half as the secret `BROKER_DEPLOY_KEY` in an environment called `claim-broker`.
 2. Restrict that environment to the default branch, so a workflow on another branch can't read the key.
 3. Add a ruleset that blocks updates to the default branch, with deploy keys as its only bypass. Give no other deploy key write access.
 
-This setup has not been tested. Without the key, the job uses its own token, and a ruleset that blocks agents would block the broker too.
+This setup has not been tested. Without the key, the job uses its own token, which the ruleset blocks.
 
 A publish that GitHub rejects, for example because of a ruleset, returns `unknown`, because `claim.py` can't tell a rejected push from a failed one. `error` has GitHub's message. Resolve it like any other `unknown` publish, and don't retry until the rule or the commit has changed.
 
