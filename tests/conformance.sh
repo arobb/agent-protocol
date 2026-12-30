@@ -9,11 +9,14 @@
 #
 # FAULTS is a command that runs a claim command with a fault, like git_faults.sh. A
 # backend that doesn't use git needs its own. Without it, the fault tests fail.
-if [ -z "$1" ]; then sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2; fi
+# Set SUPERVISOR=no for a backend that has no run command. A pass then covers claims and
+# publishing, but not supervision.
+if [ -z "$1" ]; then sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 2; fi
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 REMOTE=$1
 export CLAIM_CMD=${2:-"python3 $ROOT/claim.py"} PYTHONDONTWRITEBYTECODE=1
 FAULTS=${FAULTS-$ROOT/tests/git_faults.sh}
+SUPERVISOR=${SUPERVISOR:-yes}
 TTL=${TTL:-3}; BRANCH=${BRANCH:-main}
 short=$(awk "BEGIN {print $TTL / 60}")
 id=$(date +%s)-$$; A=task-$id; B=path:$id
@@ -71,6 +74,7 @@ git commit -q --amend --allow-empty -m "conformance $id, rewritten" --author="t 
 as "$Y" publish --branch "$BRANCH" "$A" >/dev/null; expect "publish is refused when main has other commits" $? 1
 as "$Y" release "$A"
 
+if [ "$SUPERVISOR" = yes ]; then
 as run run "$A" "$B" --ttl "$short" -- sh -c "sleep $((TTL * 2)); $CLAIM_CMD check \"\$A\" && exit 7"
 expect "run renews past expiry and returns the exit code" $? 7
 Y=$(as y claim "$A"); expect "run releases at exit" $? 0
@@ -80,6 +84,9 @@ as run run "$A" "$B" -- touch "$W/started"; expect "run is refused if any claim 
 [ ! -e "$W/started" ]; expect "a refused run never starts its command" $? 0
 Z=$(as z claim "$A"); expect "a refused run keeps nothing" $? 0
 as "$Z" release "$A"; as "$Y" release "$B"
+else
+  echo "SKIP the run tests, because SUPERVISOR is $SUPERVISOR"
+fi
 
 # Faults. `with` runs a claim command with one fault.
 with() { local name=$1; shift; AGENT_ID=$name $FAULTS "$@" 2>/dev/null; }
@@ -142,6 +149,8 @@ export OLD=$X
 with "$X" before "$W/takeover-publish" $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null
 expect "publish doesn't report another agent's push as its own" "$(one_of $? "1 2")" yes
 as "$(cat "$W/new")" release "$A"
+
+if [ "$SUPERVISOR" != yes ]; then exit $failed; fi
 
 # The backend stops answering while the worker runs and ignores SIGTERM.
 cat > "$W/worker" <<'S'

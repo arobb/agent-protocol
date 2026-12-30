@@ -15,6 +15,7 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | `CLAIMS.md` | Rules that any claim backend must follow, and which backends pass |
 | `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
 | `checkpoint.py` | Saves unfinished work so that another agent can resume it. Needs `claim.py` |
+| `hosted/` | Runs `claim.py` in GitHub Actions for agents that can write to GitHub but can't run git |
 
 ## Use it in a project
 
@@ -34,7 +35,7 @@ claim.py publish T-014    # inside do-task, to merge
 claim.py list
 ```
 
-Claims are refs on the git remote under `refs/claims/`. If your host rejects those, set `CLAIM_PREFIX=refs/heads/claims/`. `claim.py --help` lists all commands and exit codes.
+Claims are refs on the git remote under `refs/claims/`. If your host rejects those, set `CLAIM_PREFIX=refs/heads/claims/`. `claim.py --help` lists all commands and exit codes. For agents that can't run git, see `hosted/README.md`.
 
 ## Checkpoints
 
@@ -62,6 +63,7 @@ While the ruleset is active, merge through pull requests as section 6 of `PROTOC
 ```
 tests/test_claim.sh
 tests/test_checkpoint.sh
+tests/test_broker.sh
 tests/conformance.sh <disposable-remote> [claim command]
 ```
 

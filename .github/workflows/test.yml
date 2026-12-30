@@ -10,4 +10,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: tests/test_claim.sh
       - run: tests/test_checkpoint.sh
+      - run: tests/test_broker.sh
       - run: git init -q --bare -b main /tmp/remote.git && tests/conformance.sh /tmp/remote.git
+      - run: git init -q --bare -b main /tmp/broker.git && SUPERVISOR=no tests/conformance.sh /tmp/broker.git "python3 $PWD/tests/broker_cli.py"
