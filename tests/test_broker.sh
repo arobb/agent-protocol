@@ -189,15 +189,61 @@ assert b.claim.current("K1")[1] is None and b.claim.current("K2")[1] is None
 
 # A release marks the identity before it reads the claims, and a claim reads the mark last.
 order, refs, release = [], b.claim.remote_refs, b.claim.release
-def seen(ref):
-    order.append("mark" if "released-" in ref else "claim" if "claims/" in ref else "other")
-    return refs(ref)
+def seen(*r):
+    order.append("mark" if "released/" in r[0] else "claim" if "claims/" in r[0] else "other")
+    return refs(*r)
 b.claim.remote_refs = seen
-b.claim.release = lambda r, o: order.append(bool(refs(b.released(o)))) or release(r, o)
+b.claim.release = lambda r, o: order.append(bool(refs(b.released(o, r)))) or release(r, o)
 r = ask(3, "claim", name="c", resources=["K1", "K2"], ttl=30)
 assert r["outcome"] == "ok" and order[-1] == "mark" and order.count("mark") == 1, order
 order.clear(); r = ask(4, "release", identity=r["output"], resources=["K1"])
 assert r["outcome"] == "ok" and True in order and False not in order, order
+PY
+python3 - "$C" <<'PY'; expect "a released claim that lands after its job died can't be used" $? 0
+import sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+n = 0
+def ask(action, **fields):
+    global n
+    n += 1
+    return b.handle({"id": f"dead-{n}", "action": action, "wait": 5, **fields}, time.time())
+take, confirm = b.claim.take, b.confirm
+def slow(r, owner, ttl):
+    b.claim.take = take
+    global me
+    me = owner
+    assert ask("release", identity=owner, resources=["X1", "X2"])["outcome"] == "refused"
+    return take(r, owner, ttl)
+def die(*args, **kw):
+    b.confirm = confirm
+    raise SystemExit(99)
+b.claim.take = slow
+try:
+    real = b.perform
+    def perform(*args):
+        done = real(*args)
+        if args[0]["action"] == "claim": b.confirm = die
+        return done
+    b.perform = perform
+    ask("claim", name="x", resources=["X1", "X2"], ttl=30)
+    sys.exit("the job should have died")
+except SystemExit as e:
+    assert e.code == 99, e
+b.perform = real
+assert b.claim.held_by(b.claim.current("X1")[1], me), "the orphaned claim landed"
+main = b.claim.branch_tip("refs/heads/main")
+for action, more in (("check", {}), ("renew", {"ttl": 30}), ("publish", {"ttl": 30, "commit": sys.argv[1]})):
+    r = ask(action, identity=me, resources=["X1", "X2"], **more)
+    assert (r["outcome"], r["deadline"]) == ("refused", None), (action, r)
+assert b.claim.branch_tip("refs/heads/main") == main
+r = ask("claim", name="rival", resources=["X1", "X2"], ttl=30)
+assert r["outcome"] == "ok", r
+# Releasing one resource leaves the others usable.
+assert ask("release", identity=r["output"], resources=["X1"])["outcome"] == "ok"
+for action, more in (("check", {}), ("renew", {"ttl": 30})):
+    assert ask(action, identity=r["output"], resources=["X2"], **more)["outcome"] == "ok", action
+assert ask("release", identity=r["output"], resources=["X2"])["outcome"] == "ok"
 PY
 R=$(ask '{"id":"v1","action":"claim","name":"v","resources":["V1"]}'); O=$(field output <<< "$R")
 ask '{"id":"v2","action":"renew","identity":"'"$O"'","resources":["V1"],"ttl":60}' > /dev/null

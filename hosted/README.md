@@ -58,7 +58,7 @@ The reply names the id of the request comment and contains one JSON object:
 | 2 | `unknown` | The action may have happened. Resolve it as described below before doing anything else |
 | 3 | `invalid` | Nothing ran. Correct the request and send it in a new comment |
 
-If an `unknown` result says that an earlier run hasn't stored a result, post the same request again after a minute. To give up a `claim` instead, send `release` with the identity in `output`. If the first copy is still taking claims, it then gives them up, even if the `release` was `refused` because nothing was held yet.
+If an `unknown` result says that an earlier run hasn't stored a result, post the same request again after a minute. To give up a `claim` instead, send `release` with the identity in `output`. A `release` is final, even if it was `refused` because nothing was held yet. If the claim lands later, that identity can't use it. The first copy gives it up, or if that job died, the next agent that claims the resource clears it.
 
 When a `claim` fails, the broker releases whatever it took. If that also fails, `error` names the resources that may still be held. If the claims were taken but couldn't be read afterwards, the result is `unknown` and they stay held. After an `unknown` claim, or a refused one that returned an identity, send `release` with that identity and every resource you asked for. The release is `refused` if the identity didn't hold every resource, but it still frees the ones it held. Then claim again.
 
@@ -96,6 +96,7 @@ The broker refuses to publish a commit that changes `claim.py`, `hosted/`, `.git
 
 ## Limits
 
+- `claim.py` doesn't read the marks that a `release` leaves. If agents also run `claim.py` directly, they wait for a claim from a job that died to expire.
 - An agent with write access can edit or delete the refs under `refs/claims/` and `refs/broker/` directly. Claims therefore depend on agents using only the broker.
 - The broker answers only authors who can write to the repository, and other comments get no reply. It can't tell apart agents that share a GitHub account, and `list` and the replies show every identity, so one agent can use another's.
 - If a publish step reads code or settings from other files, protect those files too.
@@ -104,4 +105,4 @@ The broker refuses to publish a commit that changes `claim.py`, `hosted/`, `.git
 - One malformed ref under `refs/claims/` makes every `list` return `unknown` until someone deletes that ref with git.
 - A reply holds at most about 60,000 characters, so a long `list` is cut and `error` says so.
 - Resource names can contain only letters, digits, spaces and `._:/@+-`. They must start with a letter or digit and can't end with a space.
-- Each request leaves one small ref under `refs/broker/`, and a `release` can leave two. Delete old ones with git once their requests can't be sent again.
+- Each request leaves one small ref under `refs/broker/`, and a `release` leaves one more for each resource. Delete old ones with git once their requests can't be sent again.

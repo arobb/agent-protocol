@@ -253,8 +253,8 @@ def publish(resources, owner, ttl, branch, changes=None):
                 now = state()
                 # Another agent may have moved the refs on since, so any change counts.
                 if not all(mine) and (now != old if changes else now and contains(now, head)):
-                    raise Error("lost a claim, but the remote already has the change, "
-                                "so this push or another agent's may have made it")
+                    raise Error("lost a claim, and the refs have changed since, "
+                                "so this push may have succeeded")
                 if now == tip and [sha for sha, _ in claims] == list(before.values()):
                     raise                # nothing changed, so this was a real failure
                 continue

@@ -153,6 +153,12 @@ def claim_all(resources, owner, ttl):
             tried.append(r)      # release it even if the outcome is unknown
             ok, info = claim.take(r, owner, ttl)
             if not ok:
+                now = claim.current(r)[1]
+                if now and claim.remote_refs(released(now["owner"], r)):
+                    # Its owner released it before it landed, and then its job died.
+                    claim.release(r, now["owner"])
+                    ok, info = claim.take(r, owner, ttl)
+            if not ok:
                 tried.pop()
                 code, error = 1, f"refused: {r} is held by {info}"
                 break
@@ -214,17 +220,21 @@ def perform(request, owner):
     resources = request["resources"]
     if action == "claim":
         return claim_all(resources, owner, ttl)
-    if action == "publish":
-        return publish(request["commit"], resources, owner, ttl)
     if action == "release":
-        # A claim that is still being taken checks this mark after its last write. Either it
-        # sees the mark and gives up, or its claims landed first and are released below.
-        claim.swap(released(owner), "", record(request, {}))
-    one = {"renew": lambda r: claim.renew(r, owner, ttl),
-           "check": lambda r: claim.held_by(claim.current(r)[1], owner),
-           "release": lambda r: claim.release(r, owner)}[action]
-    lost = [r for r in resources if not one(r)]
-    return (1, "", "refused: this identity doesn't hold " + ", ".join(lost)) if lost else (0, "", "")
+        # Every use of a claim reads the claim and then its mark. So a claim that lands after
+        # the mark can't be used, and one that landed before it is released here.
+        for r in resources:
+            claim.swap(released(owner, r), "", record(request, {}))
+        lost = [r for r in resources if not claim.release(r, owner)]
+    else:
+        lost = holding(resources, owner)[1]
+        if action == "publish" and not lost:
+            return publish(request["commit"], resources, owner, ttl)
+        if action == "renew":
+            lost += [r for r in resources if r not in lost and not claim.renew(r, owner, ttl)]
+    if lost:
+        return 1, "", "refused: this identity doesn't hold " + ", ".join(lost)
+    return 0, "", ""
 
 
 def digest(request):
@@ -233,9 +243,17 @@ def digest(request):
     return hashlib.sha256(json.dumps(same, sort_keys=True).encode()).hexdigest()
 
 
-def released(owner):
-    """The ref that marks an identity as released."""
-    return RECORDS + "released-" + hashlib.sha256(owner.encode()).hexdigest()[:20]
+def released(owner, resource):
+    """The ref that marks a resource as released by an identity, which never takes it again."""
+    return RECORDS + "released/" + hashlib.sha256(f"{owner}\0{resource}".encode()).hexdigest()[:20]
+
+
+def holding(resources, owner):
+    """Returns (each resource's claim, the resources that the owner can't use)."""
+    claims = {r: claim.current(r)[1] for r in resources}
+    marks = claim.remote_refs(*(released(owner, r) for r in resources))    # after the claims
+    return claims, [r for r in resources
+                    if not claim.held_by(claims[r], owner) or released(owner, r) in marks]
 
 
 def confirm(request, owner, done, repeated=False):
@@ -248,10 +266,7 @@ def confirm(request, owner, done, repeated=False):
     if done[0] or action not in ("claim", "renew", "check", "publish"):
         return *done, None
     try:
-        claims = {r: claim.current(r)[1] for r in request["resources"]}
-        lost = [r for r in claims if not claim.held_by(claims[r], owner)]
-        if action == "claim" and not lost and not repeated and claim.remote_refs(released(owner)):
-            lost = list(claims)      # the agent gave up while the claims were being taken
+        claims, lost = holding(request["resources"], owner)
         if not lost:
             return *done, min(c["expires"] for c in claims.values())
         code, error = 1, "refused: this identity no longer holds " + ", ".join(lost)
