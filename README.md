@@ -15,6 +15,7 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | `WRITING.md` | How agents write docs, task notes, commit messages and replies |
 | `TAILORING.md` | How to turn a prototype into an approved `PROJECT.md` |
 | `PROJECT.template.md` | What tailoring fills in |
+| `AGENTS.template.md` | One-paragraph starting point. A project copies it as `AGENTS.md`, so "Continue \<project\>" is enough to start a session |
 | `CLAIMS.md` | Rules that any claim backend must follow, and which backends pass |
 | `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
 | `checkpoint.py` | Saves unfinished work so that another agent can resume it. Needs `claim.py` |
