@@ -23,9 +23,12 @@ for i in $(seq 8); do cp -R broker "b$i"; done
 cd broker || exit 2
 BROKER=hosted/broker.py
 
-# Each request gets a new key, as each comment would, unless KEY is set.
-new_key() { python3 -c 'import uuid; print(uuid.uuid4().int % 10**18)'; }
-ask() { printf '%s' "$1" | REQUEST_KEY=${KEY:-$(new_key)} python3 -I "$BROKER"; }
+# The tests write short ids like c1. `full` turns them into UUIDs, so that a repeated short id
+# is a repeated request.
+full() { python3 -c 'import re, sys, uuid; print(re.sub(r"\"id\":\"([a-z][0-9a-z-]*)\"", lambda m: "\"id\":\"%s\"" % uuid.uuid5(uuid.NAMESPACE_URL, m[1]), sys.argv[1]), end="")' "$1"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+export REQUESTED_AT; REQUESTED_AT=$(now)
+ask() { full "$1" | REQUESTED_AT=${AT:-$(now)} python3 -I "$BROKER"; }
 field() { python3 -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
 outcome() { ask "$1" | field outcome; }
 direct() { local id=$1; shift; AGENT_ID=$id python3 claim.py "$@" 2>/dev/null; }
@@ -46,7 +49,7 @@ exec "$FAULT_DIR/git" "$@"
 SHIM
 chmod +x ../skip/git
 faulty() { # fault, request
-  printf '%s' "$2" | REQUEST_KEY=${KEY:-$(new_key)} "$ROOT/tests/git_faults.sh" "$1" \
+  full "$2" | REQUESTED_AT=$(now) "$ROOT/tests/git_faults.sh" "$1" \
     sh -c 'PATH="$W/skip:$PATH" exec python3 -I "$1"' sh "$BROKER"
 }
 
@@ -63,10 +66,10 @@ done
 expect "8 racing claims, one winner, 5 rounds" $bad 0
 pids=()
 for i in $(seq 8); do
-  (cd "../b$i" && KEY=7 ask '{"id":"same","action":"claim","name":"a","resources":["same"]}' > "$W/s$i") & pids+=($!)
+  (cd "../b$i" && ask '{"id":"same","action":"claim","name":"a","resources":["same"]}' > "$W/s$i") & pids+=($!)
 done
 wait "${pids[@]}"
-python3 - <<'PY'; expect "8 runs of one job at once run it once" $? 0
+python3 - <<'PY'; expect "8 copies of one request at once run it once" $? 0
 import json, os
 results = [json.load(open(f"{os.environ['W']}/s{i}")) for i in range(1, 9)]
 assert {r["outcome"] for r in results} <= {"ok", "unknown"}
@@ -75,9 +78,9 @@ assert len({r["output"] for r in results}) == 1
 PY
 
 # Every action
-R=$(KEY=100 ask '{"id":"c1","action":"claim","name":"x","resources":["T","path:a b.txt"],"ttl":30}')
+R=$(ask '{"id":"c1","action":"claim","name":"x","resources":["T","path:a b.txt"],"ttl":30}')
 X=$(field output <<< "$R")
-expect "claim" "$(field outcome <<< "$R") $(field exit <<< "$R") $(field id <<< "$R")" "ok 0 c1"
+expect "claim" "$(field outcome <<< "$R") $(field exit <<< "$R") $(field id <<< "$R")" "ok 0 $(full '"id":"c1"' | cut -d\" -f4)"
 direct "$X" check T && direct "$X" check "path:a b.txt"; expect "one identity holds both claims" $? 0
 expect "check" "$(outcome '{"id":"k1","action":"check","identity":"'"$X"'","resources":["T","path:a b.txt"]}')" ok
 expect "check with another identity" "$(outcome '{"id":"k2","action":"check","identity":"x","resources":["T"]}')" refused
@@ -91,7 +94,7 @@ ask '{"id":"l1","action":"list"}' | field output | grep -q "^T	$X	"; expect "lis
 C=$(commit one)
 expect "publish" "$(ask '{"id":"p1","action":"publish","identity":"'"$X"'","resources":["T","path:a b.txt"],"commit":"'"$C"'"}' | field output)" "published $C"
 expect "publish moves main" "$(tip)" "$C"
-expect "release" "$(KEY=101 outcome '{"id":"r1","action":"release","identity":"'"$X"'","resources":["path:a b.txt"]}')" ok
+expect "release" "$(outcome '{"id":"r1","action":"release","identity":"'"$X"'","resources":["path:a b.txt"]}')" ok
 direct "$X" check "path:a b.txt"; expect "release frees the claim" $? 1
 expect "release a claim that isn't held" "$(outcome '{"id":"r2","action":"release","identity":"'"$X"'","resources":["path:a b.txt"]}')" refused
 expect "a first line with the marker is accepted" "$(outcome $'/claim-request\r\n{"id":"k3","action":"check","identity":"'"$X"'","resources":["T"]}')" ok
@@ -104,16 +107,37 @@ E=$(direct e claim short --ttl 0.02); sleep 2
 expect "renew after expiry" "$(outcome '{"id":"n2","action":"renew","identity":"'"$E"'","resources":["short"]}')" refused
 expect "an expired claim can be taken over" "$(outcome '{"id":"c3","action":"claim","name":"y","resources":["short"]}')" ok
 
-# Runs of the same job, and comments that share an id
+# Repeated requests
 before=$(refs)
-expect "a repeated run returns the same result, marked as replayed" "$(KEY=100 ask '{"id":"c1","action":"claim","name":"x","resources":["T","path:a b.txt"]}')" "${R/\"replayed\": false/\"replayed\": true}"
-expect "a repeated run changes nothing" "$(refs)" "$before"
-A='{"id":"dup","action":"claim","name":"twin","resources":["dup"]}'
-expect "two comments with the same id are two requests" "$(outcome "$A") $(outcome "$A")" "ok refused"
-for k in '' x 1x ../1 -1 '1 ' ٣ 123456789012345678901; do printf '%s' "$A" | REQUEST_KEY=$k python3 -I "$BROKER" | field outcome; done | sort -u > "$W/keys"
-expect "a missing or malformed key is rejected" "$(cat "$W/keys")" invalid
+expect "a repeated request returns the same result, marked as replayed" "$(ask '{"id":"c1","action":"claim","name":"x","resources":["T","path:a b.txt"],"wait":9}')" "${R/\"replayed\": false/\"replayed\": true}"
+expect "a different request can't reuse an id" "$(outcome '{"id":"c1","action":"claim","name":"other","resources":["T","path:a b.txt"]}')" invalid
+expect "neither changes anything" "$(refs)" "$before"
+for t in '' x 2027-01-01 1798761600 '2027-01-01T00:00:00Z '; do full '{"id":"t1","action":"list"}' | REQUESTED_AT=$t python3 -I "$BROKER" | field outcome; done | sort -u > "$W/times"
+expect "a missing or malformed time is rejected" "$(cat "$W/times")" invalid
+
+# Requests that start late
+old=2026-01-01T00:00:00Z; before=$(refs)
+Q='{"id":"late","action":"claim","name":"late","resources":["late"]}'
+expect "a job that starts too late does nothing" "$(AT=$old outcome "$Q")" refused
+expect "and changes nothing" "$(refs)" "$before"
+R=$(ask "$Q"); expect "the same request can then be sent again" "$(field outcome <<< "$R")" ok
+expect "and its delayed first copy returns that result" "$(AT=$old ask "$Q" | field output)" "$(field output <<< "$R")"
+
+# The confirmed deadline
+expiry() { direct - list | awk -F '\t' -v r="$1" '$1 == r {print $3}'; }
+rounded() { python3 -c 'import sys; print("%.3f" % float(sys.argv[1]))' "$1"; }
+D=$(ask '{"id":"e1","action":"claim","name":"d","resources":["D1","D2"],"ttl":30}'); O=$(field output <<< "$D"); first=$(expiry D1)
+expect "claim returns the earliest expiry" "$(rounded "$(field deadline <<< "$D")")" "$first"
+expect "renewing one claim returns its expiry" "$(rounded "$(ask '{"id":"e2","action":"renew","identity":"'"$O"'","resources":["D2"],"ttl":60}' | field deadline)")" "$(expiry D2)"
+expect "check returns the earliest expiry, not the latest" "$(rounded "$(ask '{"id":"e3","action":"check","identity":"'"$O"'","resources":["D1","D2"]}' | field deadline)")" "$first"
+expect "a refused request has no deadline" "$(ask '{"id":"e4","action":"check","identity":"x","resources":["D1"]}' | field deadline)" None
+R=$(faulty cut-off '{"id":"e5","action":"renew","identity":"'"$O"'","resources":["D1"],"ttl":200}')
+expect "a renewal with an unknown outcome has no deadline" "$(field outcome <<< "$R") $(field deadline <<< "$R")" "unknown None"
+R=$(faulty drop '{"id":"e6","action":"renew","identity":"'"$O"'","resources":["D2"],"ttl":200}')
+expect "a check after a renewal that never arrived returns the old expiry" "$(field outcome <<< "$R") $(rounded "$(ask '{"id":"e7","action":"check","identity":"'"$O"'","resources":["D2"]}' | field deadline)")" "unknown $(expiry D2)"
+
 Z=$(direct z claim "path:a b.txt")
-expect "a repeated release doesn't run again" "$(KEY=101 outcome '{"id":"r1","action":"release","identity":"'"$X"'","resources":["path:a b.txt"]}')" ok
+expect "a repeated release doesn't run again" "$(outcome '{"id":"r1","action":"release","identity":"'"$X"'","resources":["path:a b.txt"]}')" ok
 direct "$Z" check "path:a b.txt"; expect "and leaves the new holder alone" $? 0
 
 # Publish refusals
@@ -131,7 +155,7 @@ git -C ../agent checkout -q -f main; git -C ../agent reset -q --hard "$C"
 git -C ../agent -c user.name=t -c user.email=t@t tag -a -m tag note
 git -C ../agent push -q origin note 2>/dev/null
 for o in "$(git -C ../agent rev-parse note)" "$(git -C ../agent rev-parse 'HEAD^{tree}')"; do
-  outcome '{"id":"p7","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$o"'"}'
+  outcome '{"id":"p7-'"${o:0:4}"'","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$o"'"}'
 done > "$W/objects"
 expect "publish refuses a tag and a tree" "$(tr '\n' ' ' < "$W/objects")" "refused refused "
 mkdir ../nofetch
@@ -162,24 +186,24 @@ expect "main has that commit" "$(tip)" "$C"
 
 # Unknown outcomes
 Q='{"id":"u1","action":"claim","name":"u","resources":["U"]}'
-R=$(KEY=201 faulty cut-off "$Q"); I=$(field output <<< "$R")
+R=$(faulty cut-off "$Q"); I=$(field output <<< "$R")
 expect "a claim that loses its connection is unknown" "$(field outcome <<< "$R") $(field exit <<< "$R")" "unknown 2"
 direct "$I" check U; expect "it returns the identity that it tried" $? 0
-expect "a repeat is unknown and returns the same identity" "$(KEY=201 ask "$Q" | tee "$W/u1" | field outcome) $(field output < "$W/u1")" "unknown $I"
+expect "a repeat is unknown and returns the same identity" "$(ask "$Q" | tee "$W/u1" | field outcome) $(field output < "$W/u1")" "unknown $I"
 expect "a claim whose reply is lost" "$(faulty lose-reply '{"id":"u2","action":"claim","name":"u","resources":["U2"]}' | field outcome)" ok
 R=$(faulty drop '{"id":"u3","action":"claim","name":"u","resources":["U3"]}')
 expect "a claim that was never sent is unknown" "$(field outcome <<< "$R")" unknown
 direct "$(field output <<< "$R")" check U3; expect "and its identity holds nothing" $? 1
 C=$(commit three)
 Q='{"id":"u4","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$C"'"}'
-expect "a publish that loses its connection is unknown" "$(KEY=204 faulty cut-off "$Q" | field outcome)" unknown
+expect "a publish that loses its connection is unknown" "$(faulty cut-off "$Q" | field outcome)" unknown
 expect "that publish reached main" "$(tip)" "$C"
-before=$(refs); KEY=204 ask "$Q" > /dev/null; expect "a repeat doesn't publish again" "$(refs)" "$before"
+before=$(refs); ask "$Q" > /dev/null; expect "a repeat doesn't publish again" "$(refs)" "$before"
 # The fault hits the broker's own record, so the action never starts.
 Q='{"id":"u5","action":"claim","name":"u","resources":["U5"]}'
-R=$(printf '%s' "$Q" | REQUEST_KEY=205 "$ROOT/tests/git_faults.sh" cut-off python3 -I "$BROKER")
+R=$(full "$Q" | REQUESTED_AT=$(now) "$ROOT/tests/git_faults.sh" cut-off python3 -I "$BROKER")
 expect "a request that can't be recorded is unknown" "$(field outcome <<< "$R")" unknown
-expect "a repeat returns its identity" "$(KEY=205 ask "$Q" | field output)" "$(field output <<< "$R")"
+expect "a repeat returns its identity" "$(ask "$Q" | field output)" "$(field output <<< "$R")"
 direct any claim U5 > /dev/null; expect "and it never took the claim" $? 0
 R=$(faulty cut-off '{"id":"m1","action":"claim","name":"m","resources":["M1","M2"]}'); I=$(field output <<< "$R")
 field error <<< "$R" | grep -q "^may still be held under $I: M1$"; expect "a failed cleanup names what may be held" $? 0
@@ -205,16 +229,25 @@ python3 - <<'PY'; expect "two identical records are different commits" $? 0
 import sys
 sys.path.insert(0, "hosted")
 import broker as b
-assert len({b.record({"id": "x"}) for _ in range(5)}) == 5
+assert len({b.record({"id": "x"}, {}) for _ in range(5)}) == 5
 assert b.DEADLINE < b.MIN_TTL * 60
 PY
+touch "$W/hang"; (sleep 5; rm "$W/hang") &
+"$ROOT/tests/git_faults.sh" hang "$W/hang" sh -c 'PATH="$W/skip:$PATH" exec python3 -' <<'PY'; expect "an action stops when its wait has passed" $? 0
+import sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+r = b.handle({"id": "wait", "action": "claim", "name": "w", "resources": ["W1"], "ttl": 30, "wait": 1}, time.time() - 57)
+assert r["outcome"] == "unknown" and "timed out" in r["error"], r
+PY
+wait
 touch "$W/hang"; (sleep 5; rm "$W/hang") &
 "$ROOT/tests/git_faults.sh" hang "$W/hang" sh -c 'PATH="$W/skip:$PATH" exec python3 -' <<'PY'; expect "an action stops at its deadline" $? 0
 import sys
 sys.path.insert(0, "hosted")
 import broker as b
 b.DEADLINE = 2
-r = b.handle({"id": "d", "action": "check", "identity": "d", "resources": ["D"]}, "300")
+r = b.handle({"id": "d", "action": "check", "identity": "d", "resources": ["D"], "wait": 5}, __import__("time").time())
 assert r["outcome"] == "unknown" and "timed out" in r["error"], r
 PY
 wait
@@ -226,15 +259,17 @@ mv ../gone ../origin.git
 before=$(refs)
 python3 - <<'PY'; expect "invalid and hostile requests are rejected" $? 0
 import json, os, subprocess, sys
-good = {"id": "bad", "action": "claim", "name": "a", "resources": ["B"]}
-pub = {"id": "bad", "action": "publish", "identity": "a", "resources": ["B"], "commit": "a" * 40}
+bad_id = "00000000-0000-4000-8000-00000000bad0"
+good = {"id": bad_id, "action": "claim", "name": "a", "resources": ["B"]}
+pub = {"id": bad_id, "action": "publish", "identity": "a", "resources": ["B"], "commit": "a" * 40}
 shell = ["$(touch $W/pwned)", "`touch $W/pwned`", "a; touch $W/pwned", "a\ntouch $W/pwned", "a|b", "a'b", 'a"b']
 options = ["--force", "-f", "--branch=evil", "--ttl", "+main"]
 wrong = [None, True, 1, 1.5, "", [], {}, ["a"], "a\x00", "\ud800", "é", "a\n"]
 cases = [b"", b"{", b"[]", b"null", b'"x"', b"\xff", b"[" * 8000, b"9" * 5000, b" " * 9000,
          json.dumps(good).encode() + b" {}", json.dumps(good).encode() + b" " * 9000,
-         b'{"id":"bad","id":"bad","action":"list"}', b'/claim-requestX\n{"id":"bad","action":"list"}']
-cases += [{**good, "id": v} for v in [*wrong, *shell, *options, "../x", "a/b", "a.b", "refs/heads/main", "a" * 65]]
+         b'{"id":"%s","id":"%s","action":"list"}' % ((bad_id.encode(),) * 2), b'/claim-requestX\n{"id":"%s","action":"list"}' % bad_id.encode()]
+cases += [{**good, "id": v} for v in [*wrong, *shell, *options, "../x", "a/b", "a.b", "refs/heads/main", "a" * 65, "c1", bad_id.upper(), bad_id + "0", bad_id.replace("-", "")]]
+cases += [{**good, "wait": v} for v in [None, True, "5", [], 0, 0.5, 61, float("nan"), float("inf")]]
 cases += [{**good, "action": v} for v in [*wrong, *shell, *options, "run", "Claim"]]
 cases += [{**good, "name": v} for v in [*wrong, *shell, *options, "a b", "a/b", "a" * 65]]
 cases += [{**pub, "identity": v} for v in [*wrong, *shell, *options, "a\tb", "a" * 101]]
@@ -243,18 +278,17 @@ cases += [{**good, "resources": ["B", v]} for v in [*wrong, *shell, *options, ".
 cases += [{**good, "ttl": v} for v in [None, True, "30", [], 0, -1, 4.99, 241, 10**400, float("nan"), float("inf"), -float("inf")]]
 cases += [{**pub, "commit": v} for v in [*wrong, *shell, *options, "main", "HEAD", "a" * 39, "a" * 41, "A" * 40, "a" * 40 + "\n"]]
 cases += [{**pub, "branch": "main"}, {**pub, "target": "evil"}, {**good, "branch": "evil"},
-          {**good, "identity": "a"}, {**good, "commit": "a" * 40}, {"id": "bad", "action": "list", "resources": ["B"]},
-          {"id": "bad", "action": "check", "identity": "a", "resources": ["B"], "ttl": 30}]
+          {**good, "identity": "a"}, {**good, "commit": "a" * 40}, {"id": bad_id, "action": "list", "resources": ["B"]},
+          {"id": bad_id, "action": "check", "identity": "a", "resources": ["B"], "ttl": 30}]
 cases += [{k: v for k, v in pub.items() if k != missing} for missing in pub]
 bad = 0
 for case in cases:
     data = case if isinstance(case, bytes) else json.dumps(case).encode()
-    p = subprocess.run([sys.executable, "-I", "hosted/broker.py"], input=data, capture_output=True,
-                       env={**os.environ, "REQUEST_KEY": "1"})
+    p = subprocess.run([sys.executable, "-I", "hosted/broker.py"], input=data, capture_output=True)
     try:
         r = json.loads(p.stdout)
         assert (r["outcome"], r["exit"], r["output"], p.returncode) == ("invalid", 3, "", 0), r
-        assert r["id"] in (None, "bad"), r
+        assert r["id"] in (None, bad_id), r
     except (ValueError, AssertionError) as e:
         bad += 1
         print("    ", data[:80], e, p.stderr[-200:], file=sys.stderr)
@@ -288,7 +322,7 @@ assert [s.get("name", s.get("uses")) for s in steps] == ["check the author", "ac
 assert [set(s) for s in steps] == [{"name", "env", "run"}, {"uses", "with"}, {"name", "env", "run"}, {"name", "env", "run"}]
 assert steps[0]["env"] == {"GH_TOKEN": "${{ github.token }}", "AUTHOR": event + "comment.user.login }}"}
 assert steps[1]["with"] == {"fetch-depth": 0, "ssh-key": "${{ secrets.BROKER_DEPLOY_KEY }}"}
-assert steps[2]["env"] == {"COMMENT": event + "comment.body }}", "REQUEST_KEY": event + "comment.id }}",
+assert steps[2]["env"] == {"COMMENT": event + "comment.body }}", "REQUESTED_AT": event + "comment.created_at }}",
                            "BROKER_BRANCH": event + "repository.default_branch }}"}
 assert not {"continue-on-error", "env", "defaults"} & {*job, *w}
 runs = {s["name"]: s["run"] for s in job["steps"] if "run" in s}
@@ -308,7 +342,7 @@ for p in admin write read none ''; do
 done > "$W/allowed"
 expect "only authors with write access are accepted" "$(tr '\n' ' ' < "$W/allowed")" "admin write "
 step() { # comment
-  RUNNER_TEMP=$W COMMENT=$1 REQUEST_KEY=$(new_key) bash -e "$W/run the request.sh" &&
+  RUNNER_TEMP=$W COMMENT=$(full "$1") REQUESTED_AT=$(now) bash -e "$W/run the request.sh" &&
   PATH="$W/bin:$PATH" RUNNER_TEMP=$W ISSUE=1 COMMENT_ID=42 bash -e "$W/reply.sh"
 }
 step $'/claim-request\n{"id":"w1","action":"claim","name":"w","resources":["W"]}'
