@@ -49,7 +49,7 @@ Nothing is saved or sent until you set `CHECKPOINT_TO`. `checkpoint.py --help` d
 
 ## Protect main on GitHub
 
-`.github/rulesets/protect-main.json` is a ruleset for GitHub. It requires a pull request, a branch that is up to date with main, and a passing `claim` check, and it blocks force pushes and deletion. It doesn't require an approval, so agents can merge verified work without a human.
+`.github/rulesets/protect-main.json` is a ruleset for GitHub. It requires a pull request, a branch that is up to date with main, and a passing `claim` check, and it blocks force pushes and deletion. It doesn't require an approval, so agents can merge verified work without a human. It also turns off the extra approval for unattributed changes, which GitHub otherwise turns on and which can make agents' pull requests wait for a person.
 
 The file has no effect until a person with admin access imports it. In the repository, open Settings, then Rulesets, then New ruleset, choose Import a ruleset, select the file, and select Create. GitHub Free supports rulesets only on public repositories.
 
