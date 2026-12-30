@@ -15,7 +15,7 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | `WRITING.md` | How agents write docs, task notes, commit messages and replies |
 | `TAILORING.md` | How to turn a prototype into an approved `PROJECT.md` |
 | `PROJECT.template.md` | What tailoring fills in |
-| `AGENTS.template.md` | One-paragraph starting point. A project copies it as `AGENTS.md`, so "Continue \<project\>" is enough to start a session |
+| `AGENTS.template.md` | Starting point for an agent. A project copies it as `AGENTS.md`, so "Continue \<project\>" is enough to start a session |
 | `CLAIMS.md` | Rules that any claim backend must follow, and which backends pass |
 | `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
 | `checkpoint.py` | Saves unfinished work so that another agent can resume it. Needs `claim.py` |
@@ -24,7 +24,7 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 ## Use it in a project
 
 1. Build a rough prototype first.
-2. Copy `PROTOCOL.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py` and `checkpoint.py` into the project. If you redistribute it, include `LICENSE` too.
+2. Copy `PROTOCOL.md`, `WORKER.md`, `AGENTS.template.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py` and `checkpoint.py` into the project. Rename `AGENTS.template.md` to `AGENTS.md` in the project. If you redistribute it, include `LICENSE` too.
 3. Tell one agent: "Follow TAILORING.md for this project."
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
 5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge.

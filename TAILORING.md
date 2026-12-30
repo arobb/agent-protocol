@@ -92,7 +92,7 @@ Choose where checkpoints of unfinished work go, and set `CHECKPOINT_TO` in the h
 
 Claims contain task and file names, so a project that can't publish those also needs an authorized private `CLAIM_REMOTE`. A checkpoint doesn't hold the content of submodules or Git LFS files. `save` warns about changed ones, so choose another way to save them.
 
-Copy `AGENTS.template.md` into the project as `AGENTS.md`, and fill in the project name. The template is short on purpose; "Continue \<project\>" is enough to start a session, because `AGENTS.md` sends the agent to `WORKER.md`, which covers the ordinary task.
+Copy `AGENTS.template.md` into the project as `AGENTS.md`, and fill in the project name. "Continue \<project\>" is then enough to start a session, because `AGENTS.md` sends the agent to `WORKER.md`.
 
 ## Step 5. Build the gates
 
