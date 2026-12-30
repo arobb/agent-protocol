@@ -1,5 +1,7 @@
 # Agent protocol (v0.2)
 
+Word limit: 1600.
+
 These rules apply to several agents building one project in one git repository.
 This file is the same in every project. Do not edit it inside a project.
 Everything project-specific lives in `PROJECT.md`, written by following `TAILORING.md`.

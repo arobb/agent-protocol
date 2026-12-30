@@ -1,5 +1,7 @@
 # agent-protocol
 
+Word limit: 700.
+
 This repository holds a small, reusable protocol for several coding agents working in one git repository. Agents ask a human to approve actions that leave the repository or can't be undone, and changes to the project's goals.
 
 Every project uses the same `PROTOCOL.md`. After prototyping, each project researches its needs and records its own settings in `PROJECT.md`.
@@ -9,6 +11,7 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | File | Purpose |
 |---|---|
 | `PROTOCOL.md` | Rules that are the same in every project |
+| `WORKER.md` | One page for an ordinary task, pointing to other files for named situations |
 | `WRITING.md` | How agents write docs, task notes, commit messages and replies |
 | `TAILORING.md` | How to turn a prototype into an approved `PROJECT.md` |
 | `PROJECT.template.md` | What tailoring fills in |

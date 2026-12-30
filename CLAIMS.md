@@ -1,5 +1,7 @@
 # Claim rules
 
+Word limit: 1050.
+
 A claim gives one agent the exclusive right to work on a task or file for a limited time. These rules apply to every claim backend. A backend stores the claims, and `claim.py`, which stores them as Git refs, is the only backend that currently passes.
 
 ## Operations

@@ -1,5 +1,7 @@
 # Tailoring procedure (v0.2)
 
+Word limit: 1400.
+
 Run this once per project, after a prototype and before parallel work starts.
 The procedure turns the prototype and `PROTOCOL.md` into an approved `PROJECT.md`.
 
