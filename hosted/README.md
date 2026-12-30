@@ -58,7 +58,7 @@ The reply names the id of the request comment and contains one JSON object:
 | 2 | `unknown` | The action may have happened. Resolve it as described below before doing anything else |
 | 3 | `invalid` | Nothing ran. Correct the request and send it in a new comment |
 
-If an `unknown` result says that an earlier run hasn't stored a result, post the same request again after a minute. To give up a `claim` instead, send `release` with the identity in `output`. A `release` is final, even if it was `refused` because nothing was held yet. If the claim lands later, that identity can't use it. The first copy gives it up, or if that job died, the next agent that claims the resource clears it.
+If an `unknown` result says that an earlier run hasn't stored a result, post the same request again after a minute. To give up a `claim` instead, send `release` with the identity in `output`. A `release` is final, even if it was `refused` because the identity didn't hold the resource. It isn't final if it was `refused` because its wait had passed, so send it again in that case. An agent that claims a released resource can also clear it first, and then the `release` is `refused` although the resource is free. If the claim lands later, that identity can't use it. The first copy gives it up, or if that job died, the next agent that claims the resource clears it.
 
 When a `claim` fails, the broker releases whatever it took. If that also fails, `error` names the resources that may still be held. If the claims were taken but couldn't be read afterwards, the result is `unknown` and they stay held. After an `unknown` claim, or a refused one that returned an identity, send `release` with that identity and every resource you asked for. The release is `refused` if the identity didn't hold every resource, but it still frees the ones it held. Then claim again.
 
@@ -107,4 +107,4 @@ The broker refuses to publish a commit that changes `claim.py`, `hosted/`, `.git
 - One malformed ref under `refs/claims/` makes every `list` return `unknown` until someone deletes that ref with git.
 - A reply holds at most about 60,000 characters, so a long `list` is cut and `error` says so.
 - Resource names can contain only letters, digits, spaces and `._:/@+-`. They must start with a letter or digit and can't end with a space.
-- Each request leaves one small ref under `refs/broker/`, and a `release` leaves one more for each resource. Delete old ones with git once their requests can't be sent again.
+- Each request leaves one small ref under `refs/broker/`, and a `release` leaves one more for each resource. Delete old ones with git once their requests can't be sent again. Keep the refs under `refs/broker/released/` for at least 5 hours, because a claim that landed late could be used again without its mark until it expires.
