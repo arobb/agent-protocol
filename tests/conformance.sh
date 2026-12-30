@@ -159,6 +159,8 @@ export OLD=$X
 with "$X" before "$W/takeover-publish" $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null
 expect "publish doesn't report another agent's push as its own" "$(one_of $? "1 2")" yes
 as "$(cat "$W/new")" release "$A"
+else
+  as "$X" release "$A"
 fi
 
 if [ "$SUPERVISOR" != yes ]; then exit $failed; fi
@@ -171,7 +173,11 @@ while :; do python3 -c 'import time; print(time.time())' >> "$W/beats"; touch "$
 S
 chmod +x "$W/worker"
 with x hang "$W/hang" $CLAIM_CMD run "$A" --ttl "$short" -- "$W/worker" & pid=$!
-while [ ! -e "$W/hang" ]; do sleep 0.1; done
+for i in $(seq 600); do [ -e "$W/hang" ] && break; kill -0 $pid 2>/dev/null || break; sleep 0.1; done
+if [ ! -e "$W/hang" ]; then
+  echo "FAIL a worker stops before its claim's recorded expiry when renewal hangs: it never started"
+  kill $pid 2>/dev/null; wait $pid; exit 1
+fi
 sleep 0.5; expires=$(expiry)      # read after renewals have stopped, while the claim exists
 sleep "$((TTL + 4))"
 tail -n 1 "$W/beats" | awk -v e="$expires" '{exit !(e != "" && $1 < e)}'

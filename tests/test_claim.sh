@@ -272,7 +272,8 @@ c.release("T", "a")
 PY
 # With a 3-second claim, a slow machine can't always renew in time, and renewals can take all
 # of publish's tries. run first renews after 3.75 seconds, close to when publish starts.
-python3 "$CLAIM" run T --ttl 0.25 -- sh -c 'sleep 3.5; python3 "$CLAIM" publish T --ttl 0.25 >/dev/null && sleep 14 && python3 "$CLAIM" check T' 2> "$W/err"
+# The last check comes after the expiry that publish set, so run has to have renewed since.
+python3 "$CLAIM" run T --ttl 0.25 -- sh -c 'sleep 3.5; python3 "$CLAIM" publish T --ttl 0.25 >/dev/null && sleep 16 && python3 "$CLAIM" check T' 2> "$W/err"
 rc=$?; expect "a command under run can publish while run renews" $rc 0
 [ $rc = 0 ] || cat "$W/err"
 
