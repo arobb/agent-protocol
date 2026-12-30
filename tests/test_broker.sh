@@ -300,12 +300,22 @@ b.claim.publish = publish
 r = b.handle({"id": "moved", "action": "publish", "identity": sys.argv[1], "resources": ["T"], "commit": bad, "ttl": 30, "wait": 5}, time.time())
 assert r["outcome"] == "refused" and b.claim.branch_tip("refs/heads/main") == fix, r
 PY
-# The same, but main moves after git has checked it and before git sends the push
+# The same, but main moves between the last read of it and the push
 git -C ../agent push -q -f origin "$C:refs/heads/main"; git -C ../agent rev-parse HEAD~1 > ../fix
-printf '#!/bin/sh\nexec git --git-dir="$W/origin.git" update-ref refs/heads/main "$(cat "$W/fix")"\n' > ../move; chmod +x ../move
-Q='{"id":"leased","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$(git -C ../agent rev-parse HEAD)"'"}'
-R=$(full "$Q" | REQUESTED_AT=$(now) "$ROOT/tests/git_faults.sh" before "$W/move" sh -c 'PATH="$W/skip:$PATH" exec python3 -I "$1"' sh "$BROKER")
-[ "$(field outcome <<< "$R")" != ok ] && [ "$(tip)" = "$(cat ../fix)" ]; expect "or while the push is being sent" $? 0
+python3 - "$V" "$(git -C ../agent rev-parse HEAD)" <<'PY'; expect "or just before the push starts" $? 0
+import subprocess, sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+fix, real = open("../fix").read().strip(), b.claim.git
+def git(*args, **kw):
+    if args[0] == "push" and any("refs/heads/main" in x for x in args):
+        b.claim.git = real
+        subprocess.run(["git", "-C", "../agent", "push", "-q", "origin", f"{fix}:refs/heads/main"], check=True)
+    return real(*args, **kw)
+b.claim.git = git
+r = b.handle({"id": "leased", "action": "publish", "identity": sys.argv[1], "resources": ["T"], "commit": sys.argv[2], "ttl": 30, "wait": 5}, time.time())
+assert r["outcome"] == "refused" and b.claim.branch_tip("refs/heads/main") == fix, r
+PY
 python3 - "$V" <<'PY'; expect "a publish that landed before its claim was lost and main moved on is unknown" $? 0
 import subprocess, sys, time
 sys.path.insert(0, "hosted")
