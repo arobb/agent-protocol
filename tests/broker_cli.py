@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Gives hosted/broker.py the command line of claim.py, so that conformance.sh can test it.
 
-It has every command except run, because the broker can't supervise a worker. It lowers the
+It has every command except run and publish, which the broker doesn't offer. It lowers the
 broker's shortest ttl, so that the tests don't have to wait 5 minutes for a claim to expire.
-It pushes HEAD to a side branch before publish, as an agent would.
 """
 import argparse
 import datetime
@@ -17,7 +16,7 @@ import time
 import uuid
 
 HOSTED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hosted")
-# A fault should hit the claim, not this script's own pushes or the broker's records.
+# A fault should hit the claim, not the broker's records.
 SHIM = """#!/bin/sh
 case "$*" in *refs/broker/*) exec "$FAULT_GIT" "$@";; esac
 exec "$FAULT_DIR/git" "$@"
@@ -26,25 +25,18 @@ exec "$FAULT_DIR/git" "$@"
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("action", choices=["claim", "renew", "check", "release", "publish", "list"])
+    p.add_argument("action", choices=["claim", "renew", "check", "release", "list"])
     p.add_argument("resources", nargs="*")
     p.add_argument("--ttl", type=float, default=30)
-    p.add_argument("--branch", default="main")
     a = p.parse_args()
     request = {"id": str(uuid.uuid4()), "action": a.action}
     if a.action != "list":
         request["resources"] = a.resources
         request["name" if a.action == "claim" else "identity"] = os.environ.get("AGENT_ID", "")
-    if a.action in ("claim", "renew", "publish"):
+    if a.action in ("claim", "renew"):
         request["ttl"] = a.ttl
-    git = os.environ.get("FAULT_GIT", "git")
-    if a.action == "publish":
-        request["commit"] = subprocess.run([git, "rev-parse", "HEAD"], check=True, text=True,
-                                           capture_output=True).stdout.strip()
-        subprocess.run([git, "push", "-q", "-f", "origin", f"HEAD:refs/heads/work-{request['id']}"],
-                       check=True, capture_output=True)
     now = datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc)
-    env = {**os.environ, "BROKER_BRANCH": a.branch, "REQUESTED_AT": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    env = {**os.environ, "REQUESTED_AT": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
     with tempfile.TemporaryDirectory() as d:
         if "FAULT_DIR" in env:
             with open(d + "/git", "w") as f:

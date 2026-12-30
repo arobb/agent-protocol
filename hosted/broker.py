@@ -6,18 +6,16 @@
 Reads a JSON request on stdin, optionally after a first line that contains only
 /claim-request, and prints a JSON result. README.md in this folder has both formats.
 Run it inside a full clone of the project. It uses the claim.py in the folder above its
-own, and never runs or checks out files from a requested commit.
+own.
 
 The request's id is a UUID that the agent chooses. It gets its own ref on the remote before
 the action starts, so sending the same request again never repeats the action. It returns
 the recorded result, after checking that a successful request's claims are still held. A
 run that starts after the request's wait, counted from REQUESTED_AT, does nothing, and no
-run takes, renews or publishes after it. A write that was already sent can still arrive.
+run takes or renews a claim after it. A write that was already sent can still arrive.
 
 Environment: REQUESTED_AT (required, when the request was sent, like 2027-01-01T00:00:00Z),
-BROKER_BRANCH (where publish pushes, main), BROKER_PROTECTED (paths that publish refuses to
-change, "claim.py hosted .github .gitattributes", or none), BROKER_PREFIX (refs/broker/), and the
-CLAIM_REMOTE and CLAIM_PREFIX that claim.py reads.
+BROKER_PREFIX (refs/broker/), and the CLAIM_REMOTE and CLAIM_PREFIX that claim.py reads.
 """
 import calendar
 import contextlib
@@ -37,8 +35,6 @@ spec = importlib.util.spec_from_file_location("claim", os.path.join(
 claim = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(claim)
 
-BRANCH = os.environ.get("BROKER_BRANCH") or "main"
-PROTECTED = os.environ.get("BROKER_PROTECTED") or "claim.py hosted .github .gitattributes"
 RECORDS = os.environ.get("BROKER_PREFIX") or "refs/broker/"
 MARKER = "/claim-request"
 OUTCOMES = ["ok", "refused", "unknown", "invalid"]   # the index is the exit code
@@ -55,15 +51,13 @@ FIELDS = {
     "renew": {"identity", "resources"},
     "check": {"identity", "resources"},
     "release": {"identity", "resources"},
-    "publish": {"identity", "resources", "commit"},
     "list": set(),
 }
-TTL = {"claim", "renew", "publish"}
+TTL = {"claim", "renew"}
 PATTERNS = {
     "id": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     "name": r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}",
     "identity": r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}",
-    "commit": r"[0-9a-f]{40}",
 }
 RESOURCE = r"[A-Za-z0-9]([A-Za-z0-9 ._:/@+-]{0,198}[A-Za-z0-9._:/@+-])?"
 
@@ -183,32 +177,6 @@ def give_up(resources, owner, code, error):
     return code, owner if left or code == 2 else "", error
 
 
-def publish(commit, resources, owner, ttl):
-    """Publish a commit without checking it out."""
-    try:
-        claim.git("fetch", "-q", "--no-write-fetch-head", claim.REMOTE, commit)
-    except claim.Error as e:
-        if "not our ref" in str(e):      # the remote answered that it lacks the commit
-            return 1, "", "refused: the remote doesn't have that commit"
-        raise
-    if claim.git("cat-file", "-t", commit) != "commit":
-        return 1, "", "refused: the requested object is not a commit"
-    ref = "refs/heads/" + BRANCH
-    tip = claim.branch_tip(ref)
-    if tip and not claim.contains(commit, tip):
-        return 1, "", f"refused: {BRANCH} has commits that this one lacks"
-    if tip and PROTECTED != "none":
-        changed = claim.git("diff-tree", "-r", "--name-only", "--no-renames", tip, commit,
-                            "--", *PROTECTED.split())
-        if changed:
-            return 1, "", f"refused: a person has to merge changes to {changed!r}"
-    # The push succeeds only if the branch is still at the commit that was checked above.
-    ok, info = claim.publish(resources, owner, ttl, BRANCH, changes={ref: (tip, commit)})
-    if ok:
-        return 0, f"published {commit}", ""
-    return 1, "", f"refused: {info}"
-
-
 def perform(request, owner):
     """Run the action. Returns (exit code, output, error)."""
     action, ttl = request["action"], request.get("ttl", 0) * 60
@@ -228,8 +196,6 @@ def perform(request, owner):
         lost = [r for r in resources if not claim.release(r, owner)]
     else:
         lost = holding(resources, owner)[1]
-        if action == "publish" and not lost:
-            return publish(request["commit"], resources, owner, ttl)
         if action == "renew":
             lost += [r for r in resources if r not in lost and not claim.renew(r, owner, ttl)]
     if lost:
@@ -259,11 +225,11 @@ def holding(resources, owner):
 def confirm(request, owner, done, repeated=False):
     """Check that a successful action's claims are still held.
 
-    Returns (exit code, output, error, earliest expiry or None). A publish stays ok without
-    its claims, because the branch has already changed. A repeated request releases nothing.
+    Returns (exit code, output, error, earliest expiry or None). A repeated request releases
+    nothing.
     """
     action = request["action"]
-    if done[0] or action not in ("claim", "renew", "check", "publish"):
+    if done[0] or action not in ("claim", "renew", "check"):
         return *done, None
     try:
         claims, lost = holding(request["resources"], owner)
@@ -272,8 +238,6 @@ def confirm(request, owner, done, repeated=False):
         code, error = 1, "refused: this identity no longer holds " + ", ".join(lost)
     except Exception as e:
         code, error = 2, f"the claims couldn't be read after the action: {e}"
-    if action == "publish":
-        return 0, done[1], error, None
     if action == "claim" and code == 1 and not repeated:
         return *give_up(request["resources"], owner, code, error), None
     return code, owner if action == "claim" and code == 2 else "", error, None
