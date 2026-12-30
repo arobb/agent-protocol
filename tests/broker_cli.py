@@ -54,6 +54,8 @@ def main():
         code = f"import sys; sys.path.insert(0, {HOSTED!r}); import broker; broker.MIN_TTL = 0; broker.main()"
         done = subprocess.run([sys.executable, "-c", code], input=json.dumps(request), text=True,
                               capture_output=True, env=env)
+    if done.returncode:
+        raise RuntimeError(f"the broker crashed: {done.stderr}")
     result = json.loads(done.stdout)
     if result["output"]:
         print(result["output"])
@@ -62,4 +64,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except Exception as e:       # 1 would look like a refusal
+        print(e, file=sys.stderr)
+        code = 99
+    sys.exit(code)

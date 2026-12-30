@@ -123,6 +123,47 @@ expect "and changes nothing" "$(refs)" "$before"
 R=$(ask "$Q"); expect "the same request can then be sent again" "$(field outcome <<< "$R")" ok
 expect "and its delayed first copy returns that result" "$(AT=$old ask "$Q" | field output)" "$(field output <<< "$R")"
 
+expect "a request from the future is rejected" "$(AT=2099-01-01T00:00:00Z outcome '{"id":"t2","action":"list"}')" invalid
+expect "a repeat may write its ttl differently" "$(outcome '{"id":"n3","action":"claim","name":"n","resources":["N3"],"ttl":30}') $(outcome '{"id":"n3","action":"claim","name":"n","resources":["N3"],"ttl":30.0}')" "ok ok"
+
+# Claims that are lost, or can't be read, between the action and the reply
+python3 - <<'PY'; expect "a claim is ok only if every resource is still held at the end" $? 0
+import sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+real, now = b.claim.current, time.time()
+def after(action, change):
+    """Run change once, just after the action."""
+    act = b.perform
+    def perform(*args):
+        b.perform = act
+        done = act(*args)
+        change()
+        return done
+    b.perform = perform
+def ask(n, action, **fields):
+    return b.handle({"id": f"held-{n}", "action": action, "wait": 5, **fields}, time.time())
+def steal(r):
+    owner = real(r)[1]["owner"]
+    assert b.claim.release(r, owner) and b.claim.take(r, "thief", 600)[0]
+def broken(r): raise b.claim.Error("offline")
+after("claim", lambda: steal("H1"))
+r = ask(1, "claim", name="h", resources=["H1", "H2"], ttl=30)
+assert (r["outcome"], r["deadline"]) == ("refused", None), r
+assert real("H1")[1]["owner"] == "thief" and real("H2")[1] is None, "the rest is released, and the thief keeps its claim"
+r = ask(2, "claim", name="h", resources=["H2"], ttl=30); me = r["output"]
+assert r["outcome"] == "ok" and r["deadline"] == real("H2")[1]["expires"], r
+def offline(): b.claim.current = broken
+for n, action in enumerate(("renew", "check"), 3):
+    after(action, offline)
+    r = ask(n, action, identity=me, resources=["H2"], **({"ttl": 30} if action == "renew" else {}))
+    b.claim.current = real
+    assert (r["outcome"], r["deadline"]) == ("unknown", None), (action, r)
+after("renew", lambda: steal("H2"))
+r = ask(5, "renew", identity=me, resources=["H2"], ttl=30)
+assert (r["outcome"], r["deadline"]) == ("refused", None), r
+PY
+
 # The confirmed deadline
 expiry() { direct - list | awk -F '\t' -v r="$1" '$1 == r {print $3}'; }
 rounded() { python3 -c 'import sys; print("%.3f" % float(sys.argv[1]))' "$1"; }
@@ -130,7 +171,7 @@ D=$(ask '{"id":"e1","action":"claim","name":"d","resources":["D1","D2"],"ttl":30
 expect "claim returns the earliest expiry" "$(rounded "$(field deadline <<< "$D")")" "$first"
 expect "renewing one claim returns its expiry" "$(rounded "$(ask '{"id":"e2","action":"renew","identity":"'"$O"'","resources":["D2"],"ttl":60}' | field deadline)")" "$(expiry D2)"
 expect "check returns the earliest expiry, not the latest" "$(rounded "$(ask '{"id":"e3","action":"check","identity":"'"$O"'","resources":["D1","D2"]}' | field deadline)")" "$first"
-expect "a refused request has no deadline" "$(ask '{"id":"e4","action":"check","identity":"x","resources":["D1"]}' | field deadline)" None
+expect "failed requests have no deadline" "$(ask '{"id":"e8","action":"claim","name":"y","resources":["D1"]}' | field deadline) $(ask '{"id":"e4","action":"check","identity":"x","resources":["D1"]}' | field deadline)" "None None"
 R=$(faulty cut-off '{"id":"e5","action":"renew","identity":"'"$O"'","resources":["D1"],"ttl":200}')
 expect "a renewal with an unknown outcome has no deadline" "$(field outcome <<< "$R") $(field deadline <<< "$R")" "unknown None"
 R=$(faulty drop '{"id":"e6","action":"renew","identity":"'"$O"'","resources":["D2"],"ttl":200}')

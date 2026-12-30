@@ -10,8 +10,9 @@ own, and never runs or checks out files from a requested commit.
 
 The request's id is a UUID that the agent chooses. It gets its own ref on the remote before
 the action starts, so sending the same request again returns the recorded result instead of
-repeating the action. The action starts and finishes within the request's wait, counted
-from REQUESTED_AT, or it doesn't happen.
+repeating the action. A run that starts after the request's wait, counted from
+REQUESTED_AT, does nothing, and no run sends a write after it. A write that was already
+sent can still arrive.
 
 Environment: REQUESTED_AT (required, when the request was sent, like 2027-01-01T00:00:00Z),
 BROKER_BRANCH (where publish pushes, main), BROKER_PREFIX (refs/broker/), and the
@@ -44,6 +45,7 @@ MAX_BYTES, MAX_RESOURCES = 8192, 10
 MAX_OUTPUT, MAX_ERROR = 50000, 8000   # as JSON, so a reply fits in GitHub's 65,536 characters
 MIN_TTL, DEFAULT_TTL, MAX_TTL = 5, 30, 240           # minutes
 MIN_WAIT, DEFAULT_WAIT, MAX_WAIT = 1, 5, 60          # minutes
+MAX_SKEW = 120   # seconds that REQUESTED_AT may be ahead of this machine's clock
 DEADLINE = 180   # seconds for the action, less than MIN_TTL so new claims outlast it
 
 # The fields each action needs, besides id, action and wait. Only the actions in TTL accept a ttl.
@@ -157,9 +159,14 @@ def claim_all(resources, owner, ttl):
             return 0, owner, ""
     except Exception as e:
         code, error = 2, f"error: {e}"
+    return give_up(tried, owner, code, error)
+
+
+def give_up(resources, owner, code, error):
+    """Release what a failed claim may hold. Returns (exit code, output, error)."""
     claim.stop_at = time.time() + 30
     left = []
-    for r in tried:
+    for r in resources:
         try:
             claim.release(r, owner)
         except Exception:
@@ -213,21 +220,32 @@ def perform(request, owner):
 
 def digest(request):
     """Identifies what a request does. A repeated request may have a different wait."""
-    same = {k: v for k, v in request.items() if k != "wait"}
+    same = {k: float(v) if k == "ttl" else v for k, v in request.items() if k != "wait"}
     return hashlib.sha256(json.dumps(same, sort_keys=True).encode()).hexdigest()
 
 
-def confirmed(request, owner):
-    """The earliest expiry of the claims that a successful request named, or None."""
-    if request["action"] not in ("claim", "renew", "check", "publish"):
-        return None
+def confirm(request, owner, done):
+    """Check that a successful action's claims are still held.
+
+    Returns (exit code, output, error, earliest expiry or None). A publish stays ok without
+    its claims, because main has already changed.
+    """
+    action = request["action"]
+    if done[0] or action not in ("claim", "renew", "check", "publish"):
+        return *done, None
     try:
-        claims = [claim.current(r)[1] for r in request["resources"]]
-    except Exception:
-        return None
-    if not all(claim.held_by(c, owner) for c in claims):
-        return None
-    return min(c["expires"] for c in claims)
+        claims = {r: claim.current(r)[1] for r in request["resources"]}
+        lost = [r for r in claims if not claim.held_by(claims[r], owner)]
+        if not lost:
+            return *done, min(c["expires"] for c in claims.values())
+        code, error = 1, "refused: this identity no longer holds " + ", ".join(lost)
+    except Exception as e:
+        code, error = 2, f"the claims couldn't be read after the action: {e}"
+    if action == "publish":
+        return 0, done[1], error, None
+    if action == "claim" and code == 1:
+        return *give_up(request["resources"], owner, code, error), None
+    return code, owner if action == "claim" else "", error, None
 
 
 def record(request, result, *parent):
@@ -278,8 +296,8 @@ def handle(request, requested):
     except Exception as e:     # the action may have changed the remote
         code, output, error = 2, attempted, f"error: {e or type(e).__name__}"
     claim.stop_at = time.time() + 30
-    result = make_result(request["id"], code, output, error,
-                         confirmed(request, owner) if code == 0 else None)
+    result = make_result(request["id"], *confirm(request, owner, (code, output, error)))
+    claim.stop_at = time.time() + 30
     try:
         if not claim.swap(ref, started, record(request, result, "-p", started)):
             raise claim.Error("the record was changed")
@@ -301,6 +319,8 @@ def main():
                 os.environ.get("REQUESTED_AT", ""), "%Y-%m-%dT%H:%M:%SZ"))
         except ValueError:
             raise Invalid("the workflow must set REQUESTED_AT to the time of the request")
+        if requested > time.time() + MAX_SKEW:
+            raise Invalid("REQUESTED_AT is in the future")
     except Invalid as e:
         result = make_result(request_id, 3, "", f"invalid: {e}")
     else:

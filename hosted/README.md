@@ -30,9 +30,9 @@ Post a comment with `/claim-request` alone on the first line and one JSON object
 | `publish` | `identity`, `resources`, `commit`, optional `ttl` |
 | `list` | none |
 
-- `id` is a UUID in lowercase. Generate a new random one for each new request, with a tool instead of by hand. Sending the same request again with the same `id` never repeats the action. It returns the first result.
+- `id` is a UUID in lowercase. Generate a new random one for each new request, with a tool instead of by hand. If two agents send identical requests with the same `id`, both are told that they hold the claim. If a request that you sent only once comes back with `replayed` set to true, another agent used its `id`, so don't start work. Sending the same request again with the same `id` never repeats the action. It returns the first result.
 - `name` must differ from every other agent's name.
-- `wait` is optional and allowed for every action. It is the number of minutes, from 1 to 60 and 5 by default, that the request stays valid. GitHub's time for the comment starts it, so an agent needs no clock. A job that starts later does nothing.
+- `wait` is optional and allowed for every action. It is the number of minutes, from 1 to 60 and 5 by default, that the request stays valid. GitHub's time for the comment starts it, and the job compares that with its own clock, so an agent needs no clock. A job that starts later does nothing.
 - `resources` lists 1 to 10 resources. `claim` takes all of them under one identity or none. `renew`, `check` and `release` act on each one, and the error names those that the identity doesn't hold.
 - `commit` is the full 40-character id of a commit that is already on GitHub, for example on a side branch. It must contain the current target branch.
 - `ttl` is 5 to 240 minutes, 30 by default. `publish` also renews the claims for this time.
@@ -49,7 +49,7 @@ The reply names the id of the request comment and contains one JSON object:
 
 `finished` and `deadline` are in Unix time. The `output` of a successful `claim` is the identity to use in later requests.
 
-`deadline` is when the first of the claims in the request expires, as read from the claims after the action. It is null unless the action was a successful `claim`, `renew`, `check` or `publish`. Stop work before the latest `deadline` that you received for all your claims. A null `deadline` or an `unknown` renewal never extends it. An expiry never moves earlier, so a `deadline` stays valid until then unless you release the claim. If the request named only some of your claims, the `deadline` covers only those.
+`deadline` is when the first of the claims in the request expires, as read from the claims after the action. It is null after a refused or unknown request, and after `release` and `list`. If a `publish` is `ok` but its `deadline` is null, the commit is published, but `error` says that the claims were lost or couldn't be read, so send `check` before more work. Stop work before the latest `deadline` that you received for all your claims. A null `deadline` or an `unknown` renewal never extends it. An expiry never moves earlier, so a `deadline` stays valid until then unless you release the claim. If the request named only some of your claims, the `deadline` covers only those.
 
 | Exit | Outcome | What to do |
 |---|---|---|
@@ -57,6 +57,8 @@ The reply names the id of the request comment and contains one JSON object:
 | 1 | `refused` | Stop work on any resource that you don't hold. `error` has the reason. If the wait had passed, nothing happened, and you can send the request again. If a `claim` was refused and `output` has an identity, send `release` as described below |
 | 2 | `unknown` | The action may have happened. Resolve it as described below before doing anything else |
 | 3 | `invalid` | Nothing ran. Correct the request and send it in a new comment |
+
+If an `unknown` result says that an earlier run hasn't stored a result, post the same request again after a minute, and don't send `release` yet. The first copy may still be taking claims. It stops by the end of its wait. Only if the result is still `unknown` a minute after every copy's wait has passed, continue as described below.
 
 When a `claim` fails, the broker releases whatever it took. If that also fails, `error` names the resources that may still be held. After an `unknown` claim, or a refused one that returned an identity, send `release` with that identity and every resource you asked for. The release is `refused` if the identity didn't hold every resource, but it still frees the ones it held. Then claim again.
 
@@ -68,7 +70,7 @@ After an `unknown` publish, send `check` with all your claims, then compare the 
 
 After an unknown `renew`, send `check`. If it is `ok`, its `deadline` is the current one. If it is refused, stop work. After an unknown `release`, `check` or `list`, send a new request with a new `id`, because repeating the old one returns the same `unknown`.
 
-If no reply arrives, or you don't know whether your comment was posted, post the same request again with the same `id`. Whichever copy runs first does the action, and the other returns its result with `replayed` set to true. A replayed result describes the claims at the time in `finished`. If the first copy is still running or was interrupted, the reply is `unknown`. An empty `list` doesn't show that a request failed, because its job may still be waiting. Once the wait of every copy has passed, no copy can start the action.
+If no reply arrives, or you don't know whether your comment was posted, post the same request again with the same `id`. Whichever copy runs first does the action, and the other returns its result with `replayed` set to true. A replayed result describes the claims at the time in `finished`. If the first copy is still running or was interrupted, the reply is `unknown`, as described above. An empty `list` doesn't show that a request failed, because its job may still be waiting. Once the wait of every copy has passed, no copy sends another write. One that was already sent can still arrive shortly afterwards.
 
 A different request with an `id` that was already used is `invalid`.
 
