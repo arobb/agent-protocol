@@ -58,7 +58,7 @@ The reply names the id of the request comment and contains one JSON object:
 | 2 | `unknown` | The action may have happened. Resolve it as described below before doing anything else |
 | 3 | `invalid` | Nothing ran. Correct the request and send it in a new comment |
 
-If an `unknown` result says that an earlier run hasn't stored a result, post the same request again after a minute. To give up a `claim` instead, send `release` with the identity in `output`. A `release` is final, even if it was `refused` because the identity didn't hold the resource. It isn't final if it was `refused` because its wait had passed, so send it again in that case. An agent that claims a released resource can also clear it first, and then the `release` is `refused` although the resource is free. If the claim lands later, that identity can't use it. The first copy gives it up, or if that job died, the next agent that claims the resource clears it.
+If an `unknown` result says that an earlier run hasn't stored a result, post the same request again after a minute. To give up a `claim` instead, send `release` with the identity in `output`. A `release` is final, even if it was `refused` because the identity didn't hold the resource. It isn't final if it was `refused` because its wait had passed, so send it again in that case. If another agent claims the resource while the `release` is running, the `release` can be `refused`. The resource is still released, and the other agent may already hold it. If the claim lands later, that identity can't use it. The first copy gives it up, or if that job died, the next agent that claims the resource clears it.
 
 When a `claim` fails, the broker releases whatever it took. If that also fails, `error` names the resources that may still be held. If the claims were taken but couldn't be read afterwards, the result is `unknown` and they stay held. After an `unknown` claim, or a refused one that returned an identity, send `release` with that identity and every resource you asked for. The release is `refused` if the identity didn't hold every resource, but it still frees the ones it held. Then claim again.
 
@@ -82,13 +82,13 @@ Renew when half of the `ttl` is left, which with the default leaves 15 minutes t
 
 ## Optional: publish through the broker
 
-Most projects don't need this. Use pull requests unless a merge by a worker that lost its claim would be hard to undo.
+Most projects don't need this. Use pull requests unless duplicate or outdated merges cost too much to revert. A merge that can't be undone needs a human approval either way.
 
 `publish` pushes a commit to the target branch only while the identity holds its claims. If the branch accepts only pull requests, GitHub rejects that push unless the broker has its own key. This setup should allow it, and stop agents from updating the branch in any other way:
 
 1. Add a deploy key with write access, and store its private half as the secret `BROKER_DEPLOY_KEY` in an environment called `claim-broker`.
 2. Restrict that environment to the default branch, so a workflow on another branch can't read the key.
-3. Add a ruleset that blocks updates to the default branch, with deploy keys as its only bypass. Give no other deploy key write access.
+3. Add a ruleset that blocks updates to the default branch, with deploy keys as its only bypass. Add the same bypass to every other ruleset for that branch, including `protect-main.json`, which has none. Give no other deploy key write access.
 
 This setup has not been tested. Without the key, the job uses its own token, which the ruleset blocks.
 

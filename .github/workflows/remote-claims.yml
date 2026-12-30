@@ -75,7 +75,7 @@ jobs:
           exit $rc
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-26-intel   # GitHub is short of ARM Macs, and these tests don't depend on the processor
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
