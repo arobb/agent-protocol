@@ -264,8 +264,14 @@ def publish(resources, owner, ttl, branch, changes=None):
 
 
 def release(resource, owner):
-    sha, claim = current(resource)
-    return bool(claim) and claim["owner"] == owner and swap(ref_for(resource), sha, "")
+    """Free a claim. False if the owner doesn't have it."""
+    for _ in range(3):   # a renewal by the same owner can change the ref first
+        sha, claim = current(resource)
+        if not claim or claim["owner"] != owner:
+            return False
+        if swap(ref_for(resource), sha, ""):
+            return True
+    raise Error(f"{resource} kept changing during release")
 
 
 def stop(child, grace):

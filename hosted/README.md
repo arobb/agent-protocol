@@ -92,7 +92,7 @@ This setup has not been tested. Without the key, the job uses its own token, and
 
 A publish that GitHub rejects, for example because of a ruleset, returns `unknown`, because `claim.py` can't tell a rejected push from a failed one. `error` has GitHub's message. Resolve it like any other `unknown` publish, and don't retry until the rule or the commit has changed.
 
-The broker refuses to publish a commit that changes `claim.py`, `hosted/` or `.github/`, so an agent can't replace the code that checks its claims. A person merges those changes. To protect other paths, set `BROKER_PROTECTED` in the workflow to a list separated by spaces. The value `none` turns this off.
+The broker refuses to publish a commit that changes `claim.py`, `hosted/`, `.github/` or `.gitattributes`, so an agent can't replace the code that checks its claims. A person merges those changes. To protect other paths, set `BROKER_PROTECTED` in the workflow to a list separated by spaces. Your list replaces the default one, so include those four paths too. The value `none` turns this off.
 
 ## Limits
 
@@ -104,4 +104,4 @@ The broker refuses to publish a commit that changes `claim.py`, `hosted/` or `.g
 - One malformed ref under `refs/claims/` makes every `list` return `unknown` until someone deletes that ref with git.
 - A reply holds at most about 60,000 characters, so a long `list` is cut and `error` says so.
 - Resource names can contain only letters, digits, spaces and `._:/@+-`. They must start with a letter or digit and can't end with a space.
-- Each request leaves one small ref under `refs/broker/`. Delete old ones with git once their requests can't be sent again.
+- Each request leaves one small ref under `refs/broker/`, and a `release` can leave two. Delete old ones with git once their requests can't be sent again.

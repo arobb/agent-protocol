@@ -16,7 +16,7 @@ run takes, renews or publishes after it. A write that was already sent can still
 
 Environment: REQUESTED_AT (required, when the request was sent, like 2027-01-01T00:00:00Z),
 BROKER_BRANCH (where publish pushes, main), BROKER_PROTECTED (paths that publish refuses to
-change, "claim.py hosted .github", or none), BROKER_PREFIX (refs/broker/), and the
+change, "claim.py hosted .github .gitattributes", or none), BROKER_PREFIX (refs/broker/), and the
 CLAIM_REMOTE and CLAIM_PREFIX that claim.py reads.
 """
 import calendar
@@ -28,7 +28,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 import uuid
 
@@ -39,7 +38,7 @@ claim = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(claim)
 
 BRANCH = os.environ.get("BROKER_BRANCH") or "main"
-PROTECTED = os.environ.get("BROKER_PROTECTED") or "claim.py hosted .github"
+PROTECTED = os.environ.get("BROKER_PROTECTED") or "claim.py hosted .github .gitattributes"
 RECORDS = os.environ.get("BROKER_PREFIX") or "refs/broker/"
 MARKER = "/claim-request"
 OUTCOMES = ["ok", "refused", "unknown", "invalid"]   # the index is the exit code
@@ -179,7 +178,7 @@ def give_up(resources, owner, code, error):
 
 
 def publish(commit, resources, owner, ttl):
-    """Publish a commit from a temporary worktree whose files are never written."""
+    """Publish a commit without checking it out."""
     try:
         claim.git("fetch", "-q", "--no-write-fetch-head", claim.REMOTE, commit)
     except claim.Error as e:
@@ -188,22 +187,20 @@ def publish(commit, resources, owner, ttl):
         raise
     if claim.git("cat-file", "-t", commit) != "commit":
         return 1, "", "refused: the requested object is not a commit"
-    tip = claim.branch_tip("refs/heads/" + BRANCH)
+    ref = "refs/heads/" + BRANCH
+    tip = claim.branch_tip(ref)
+    if tip and not claim.contains(commit, tip):
+        return 1, "", f"refused: {BRANCH} has commits that this one lacks"
     if tip and PROTECTED != "none":
         changed = claim.git("diff-tree", "-r", "--name-only", "--no-renames", tip, commit,
                             "--", *PROTECTED.split())
         if changed:
             return 1, "", f"refused: a person has to merge changes to {changed!r}"
-    home = os.getcwd()
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-        claim.git("worktree", "prune")   # forget the worktrees of earlier requests
-        claim.git("worktree", "add", "-q", "--detach", "--no-checkout", d + "/w", commit)
-        os.chdir(d + "/w")               # claim.publish pushes this worktree's HEAD
-        try:
-            ok, info = claim.publish(resources, owner, ttl, BRANCH)
-        finally:
-            os.chdir(home)
-    return (0, f"published {info}", "") if ok else (1, "", f"refused: {info}")
+    # The push succeeds only if the branch is still at the commit that was checked above.
+    ok, info = claim.publish(resources, owner, ttl, BRANCH, changes={ref: (tip, commit)})
+    if ok:
+        return 0, f"published {commit}", ""
+    return 1, "", f"refused: {info}"
 
 
 def perform(request, owner):

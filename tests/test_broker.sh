@@ -186,6 +186,18 @@ b.claim.take = slow
 r = ask(1, "claim", name="c", resources=["K1", "K2"], ttl=30)
 assert (r["outcome"], r["deadline"]) == ("refused", None), r
 assert b.claim.current("K1")[1] is None and b.claim.current("K2")[1] is None
+
+# A release marks the identity before it reads the claims, and a claim reads the mark last.
+order, refs, release = [], b.claim.remote_refs, b.claim.release
+def seen(ref):
+    order.append("mark" if "released-" in ref else "claim" if "claims/" in ref else "other")
+    return refs(ref)
+b.claim.remote_refs = seen
+b.claim.release = lambda r, o: order.append(bool(refs(b.released(o)))) or release(r, o)
+r = ask(3, "claim", name="c", resources=["K1", "K2"], ttl=30)
+assert r["outcome"] == "ok" and order[-1] == "mark" and order.count("mark") == 1, order
+order.clear(); r = ask(4, "release", identity=r["output"], resources=["K1"])
+assert r["outcome"] == "ok" and True in order and False not in order, order
 PY
 R=$(ask '{"id":"v1","action":"claim","name":"v","resources":["V1"]}'); O=$(field output <<< "$R")
 ask '{"id":"v2","action":"renew","identity":"'"$O"'","resources":["V1"],"ttl":60}' > /dev/null
@@ -265,11 +277,32 @@ PY
 V=$(direct v claim T)
 
 # Changes to the broker's own code
-for f in claim.py hosted/broker.py hosted/new .github/workflows/x.yml; do
+for f in claim.py hosted/broker.py hosted/new .github/workflows/x.yml .gitattributes; do
   git -C ../agent checkout -q -B change main; mkdir -p "../agent/$(dirname "$f")"; echo change >> "../agent/$f"; git -C ../agent add -A
   outcome '{"id":"q-'"$(tr -dc a-z <<< "$f")"'","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$(commit protected)"'"}'
 done | sort -u > "$W/protected"; git -C ../agent checkout -q -f main; git -C ../agent reset -q --hard "$C"
 expect "a publish that changes the broker's code or workflows is refused" "$(cat "$W/protected")" refused
+
+python3 - "$V" <<'PY'; expect "a publish is refused if main moves after the check of protected paths" $? 0
+import subprocess, sys, time
+sys.path.insert(0, "hosted")
+import broker as b
+def git(*a): return subprocess.run(["git", "-C", "../agent", "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout.strip()
+base = git("rev-parse", "HEAD")
+open("../agent/claim.py", "a").write("# fixed\n"); git("commit", "-qam", "fix"); fix = git("rev-parse", "HEAD")
+git("checkout", "-q", base, "--", "claim.py"); git("commit", "-qm", "revert the fix"); bad = git("rev-parse", "HEAD")
+git("push", "-q", "-f", "origin", f"{bad}:refs/heads/work")
+real = b.claim.publish
+def publish(*args, **kw):
+    git("push", "-q", "origin", f"{fix}:refs/heads/main")
+    return real(*args, **kw)
+b.claim.publish = publish
+r = b.handle({"id": "moved", "action": "publish", "identity": sys.argv[1], "resources": ["T"], "commit": bad, "ttl": 30, "wait": 5}, time.time())
+assert r["outcome"] == "refused" and b.claim.branch_tip("refs/heads/main") == fix, r
+PY
+git -C ../agent reset -q --hard HEAD~1
+R=$(ask '{"id":"behind","action":"publish","identity":"'"$V"'","resources":["T"],"commit":"'"$C"'"}')
+expect "a commit that is only behind main isn't blamed for changing files" "$(field outcome <<< "$R") $(field error <<< "$R" | grep -c 'main has commits')" "refused 1"
 
 # A commit that replaces the broker's own code, where the project allows that
 export BROKER_PROTECTED=none
