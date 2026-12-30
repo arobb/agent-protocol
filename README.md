@@ -12,12 +12,13 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | `WRITING.md` | How agents write docs, task notes, commit messages and replies |
 | `TAILORING.md` | How to turn a prototype into an approved `PROJECT.md` |
 | `PROJECT.template.md` | What tailoring fills in |
+| `CLAIMS.md` | Rules that any claim backend must follow, and which backends pass |
 | `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
 
 ## Use it in a project
 
 1. Build a rough prototype first.
-2. Copy `PROTOCOL.md`, `TAILORING.md`, `PROJECT.template.md`, `WRITING.md` and `claim.py` into the project. If you redistribute it, include `LICENSE` too.
+2. Copy `PROTOCOL.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md` and `claim.py` into the project. If you redistribute it, include `LICENSE` too.
 3. Tell one agent: "Follow TAILORING.md for this project."
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
 5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge.
@@ -38,9 +39,10 @@ Claims are refs on the git remote under `refs/claims/`. If your host rejects tho
 
 ```
 tests/test_claim.sh
+tests/conformance.sh <disposable-remote> [claim command]
 ```
 
-The tests take about a minute and cover racing agents, expiry, crashes, lost claims, stale publishing and remote outages against a temporary local repository.
+`test_claim.sh` tests `claim.py`. It takes about a minute and covers racing agents, expiry, crashes, lost claims, stale publishing and remote outages against a temporary local repository. `conformance.sh` tests any claim backend against `CLAIMS.md`, and pushes to main in the repository that you give it unless you set `BRANCH`.
 
 ## License
 

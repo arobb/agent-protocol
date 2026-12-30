@@ -9,3 +9,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tests/test_claim.sh
+      - run: git init -q --bare -b main /tmp/remote.git && tests/conformance.sh /tmp/remote.git
