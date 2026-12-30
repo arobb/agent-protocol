@@ -106,6 +106,8 @@ A merge that meets these conditions needs no human approval, unless `PROJECT.md`
 
 `claim.py publish` protects main only from agents that use it. If agents can push to main directly, the harness must prevent that.
 
+If the host accepts changes to main only through pull requests, run `claim.py publish --branch <task branch>` with the same claims, open a pull request, run `claim.py check` for each claim, and then merge it. The host doesn't check claims when it merges, so a claim can still be lost between the check and the merge. Keep the task under its claims until the merge finishes.
+
 ## 7. Contracts
 
 Put anything that two workstreams both depend on, such as an API schema, pin map, register map, board outline or power budget, in a file in `contracts/`.
