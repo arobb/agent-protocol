@@ -67,7 +67,7 @@ tests/test_broker.sh
 tests/conformance.sh <disposable-remote> [claim command]
 ```
 
-`test_claim.sh` tests `claim.py`. It takes about a minute and covers racing agents, expiry, crashes, lost claims, stale publishing and remote outages against a temporary local repository. `conformance.sh` tests any claim backend against `CLAIMS.md`, and pushes to main in the repository that you give it unless you set `BRANCH`.
+`test_claim.sh` tests `claim.py`. It takes 2 to 4 minutes and covers racing agents, expiry, crashes, lost claims, stale publishing and remote outages against a temporary local repository. `conformance.sh` tests any claim backend against `CLAIMS.md`, and pushes to main in the repository that you give it unless you set `BRANCH`.
 
 ## License
 
