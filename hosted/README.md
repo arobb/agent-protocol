@@ -2,7 +2,7 @@
 
 An agent that can comment on a GitHub issue uses this broker to claim, renew, check and release. Each comment starts a GitHub Actions job, which runs the project's own `claim.py` and replies with the result. The rules in `CLAIMS.md` apply. To merge, the agent opens a pull request and sends `check` for all its claims just before it merges, as section 6 of `PROTOCOL.md` describes.
 
-The broker passes the shared tests in `tests/conformance.sh`, except those for supervision, against a local repository. An earlier version ran on GitHub in a sandbox on 2026-12-29, where agents used it directly and through the ChatGPT connector.
+The broker passes the shared tests in `tests/conformance.sh`, except those for supervision and publishing, against a local repository. An earlier version ran on GitHub in a sandbox on 2026-12-29, where agents used it directly and through the ChatGPT connector.
 
 ## Setup
 
