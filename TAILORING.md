@@ -96,6 +96,8 @@ Keep `AGENTS.md` to a few lines that tell each agent to read `PROTOCOL.md`, then
 
 Make building the checks, the contract generators and the access limits the first tasks, before any feature work.
 
+On GitHub, start from `.github/rulesets/protect-main.json` in the agent-protocol repository. It requires a pull request and a passing check for every change to main. Replace `claim` in it with the name of a job that runs on every pull request, and ask a human with admin access to import it. Section 6 of `PROTOCOL.md` describes how to merge while it is active.
+
 ## Step 6. Test the setup
 
 A rule counts only after a drill has exercised it. The second agent runs these drills:
