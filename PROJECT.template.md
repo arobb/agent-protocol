@@ -1,6 +1,6 @@
 # Project: <name>
 
-- Protocol version: 0.1
+- Protocol version: 0.2
 - Status: draft | approved by <human> on <date>
 
 Rows marked *example* show the expected level of detail. Replace them.

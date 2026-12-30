@@ -4,36 +4,64 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [claim.py, tests/**, .github/workflows/remote-claims.yml]
+    paths: &paths [claim.py, tests/**, .github/workflows/remote-claims.yml]
+  pull_request:
+    paths: *paths
 permissions:
   contents: read
 jobs:
   real-remote:
+    # Pull requests from forks have no write access, so they skip this job.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write   # to create and delete claim refs
+      contents: write   # to create and delete claim refs and a temporary branch
     steps:
       - uses: actions/checkout@v4
-      - name: Claim, refuse a second agent, release
+      - name: Claim, refuse a second agent, publish, release
         shell: bash
         run: |
+          branch="smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           works=0
+          code() { local rc=0; AGENT_ID=$1 ./claim.py "${@:2}" >/dev/null || rc=$?; echo "$rc"; }
+          commit() { git -c user.name=smoke -c user.email=smoke@localhost commit -q --allow-empty -m "$1"; }
+          git push -q origin "HEAD:refs/heads/$branch"
           for prefix in refs/claims/ refs/heads/claims/; do
             export CLAIM_PREFIX=$prefix
-            task="smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-            run() { AGENT_ID=$1 ./claim.py "$2" "$task"; echo "$prefix $1 $2 -> $?" >&2; }
-            step() { local rc=0; AGENT_ID=$1 ./claim.py "$2" "$task" || rc=$?; echo "$rc"; }
-            got="$(step a claim) $(step b claim) $(step a check) $(step a release)"
-            if [ "$got" = "0 1 0 0" ]; then
-              echo "::notice::$prefix works"; works=1
+            old=$(AGENT_ID=a ./claim.py claim "$branch") || true
+            got="$(code b claim "$branch") $(code "$old" renew "$branch")"
+            commit valid
+            got="$got $(code "$old" publish "$branch" --branch "$branch") $(code "$old" release "$branch")"
+            AGENT_ID=b ./claim.py claim "$branch" || true
+            commit stale
+            got="$got $(code "$old" publish "$branch" --branch "$branch")"
+
+            # The pre-push hook takes the claim after git has checked it and before git
+            # sends the push, so GitHub has to reject the push.
+            ref=$prefix$(printf %s "$branch" | sha256sum | cut -c1-20)
+            last=$(git ls-remote origin "$ref" | cut -f1)
+            rival=$(git -c user.name=smoke -c user.email=smoke@localhost commit-tree -m rival "$(git mktree </dev/null)")
+            printf '#!/bin/sh\nrm "$0"\ngit push -q --force origin %s:%s\n' "$rival" "$ref" > .git/hooks/pre-push
+            chmod +x .git/hooks/pre-push
+            rc=0
+            git push -q --atomic "--force-with-lease=$ref:$last" origin \
+              "HEAD:refs/heads/$branch" ":$ref" || rc=1
+            tip=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+            now=$(git ls-remote origin "$ref" | cut -f1)
+            if [ "$tip" = "$(git rev-parse HEAD~1)" ] && [ "$now" = "$rival" ]; then kept=0; else kept=1; fi
+            git push -q origin ":$ref"
+            got="$got $rc $kept"
+
+            if [ "$got" = "1 0 0 0 1 1 0" ]; then
+              echo "::notice::$prefix works"; works=$((works + 1))
             else
-              echo "::warning::$prefix failed: exit codes $got, wanted 0 1 0 0"
+              echo "::warning::$prefix failed with exit codes $got, wanted 1 0 0 0 1 1 0"
             fi
+            git reset -q --hard HEAD~1
           done
-          left=$(git ls-remote origin 'refs/claims/*' 'refs/heads/claims/*')
-          if [ -n "$left" ]; then echo "::warning::claim refs left behind: $left"; fi
-          [ "$works" = 1 ]
+          git push -q origin ":refs/heads/$branch"
+          [ "$works" = 2 ]
   macos:
     runs-on: macos-latest
     timeout-minutes: 10

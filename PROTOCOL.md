@@ -1,4 +1,4 @@
-# Agent protocol (v0.1)
+# Agent protocol (v0.2)
 
 These rules apply to several agents building one project in one git repository.
 This file is the same in every project. Do not edit it inside a project.
@@ -70,7 +70,7 @@ The harness (the program that runs the agents) runs each task, from first edit t
 claim.py run T-014 path:hw/pcb/main.kicad_pcb -- ./do-task T-014
 ```
 
-`do-task` is the project's script that starts a worker, then a verifier, then merges. List a `path:` claim for every unmergeable file the task touches. `claim.py` renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Agents never manage claims themselves.
+`do-task` is the project's script that starts a worker, then a verifier, then runs `claim.py publish` to merge. List a `path:` claim for every unmergeable file the task touches. `claim.py` renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Agents never manage claims themselves.
 
 1. Pick an `open` task whose dependencies are `done`. If the claim is refused, pick another.
 2. The worker reads the task and the contracts it touches, and other files only as needed.
@@ -85,11 +85,13 @@ A task waiting on a human holds no claim. The planner schedules nothing else on 
 The verifier sees the task, the diff, the contracts and the gate results. It does not see the worker's reasoning.
 The verifier returns pass, or fail with a reproducible reason. "Looks good" is not a result.
 
-Merge only when all of these are true:
+Merge with `claim.py publish T-014 path:hw/pcb/main.kicad_pcb`, listing every claim the task started with. Merge only when all of these are true:
 
 - The gates pass on current main plus this change.
 - The verifier passed it.
-- The task still holds every claim it started with (`claim.py check`). This check stops a stalled task from overwriting its replacement's work.
+- The task still holds every claim it started with. `claim.py publish` updates main and the claims in one push that the remote rejects if any claim was lost, which stops a stalled task from overwriting its replacement's work.
+
+`claim.py publish` protects main only from agents that use it. If agents can push to main directly, the harness must prevent that.
 
 ## 7. Contracts
 
