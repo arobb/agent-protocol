@@ -246,8 +246,35 @@ except c.Error:
 assert ok is None, "the push landed, but the claim is gone, so the outcome is unknown"
 c.release("T", "b")
 PY
-c run T --ttl 0.05 -- sh -c 'sleep 2; python3 "$CLAIM" publish T --ttl 0.05 >/dev/null && sleep 2 && python3 "$CLAIM" check T'
-expect "a command under run can publish while run renews" $? 0
+python3 - <<'PY'; expect "publish tries again when a renewal gets in first, and gives up after three" $? 0
+import os, sys
+sys.path.insert(0, os.path.dirname(os.environ["CLAIM"]))
+import claim as c
+c.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "busy")
+real, main, head = c.contains, c.remote_refs("refs/heads/main"), c.git("rev-parse", "HEAD")
+assert c.take("T", "a", 60)[0]
+def busy(times):
+    """Renew the claim between the next publish's read and its push, this many times."""
+    left = [times]
+    def contains(*args):
+        if left[0]:
+            left[0] -= 1
+            assert c.renew("T", "a", 60)
+        return real(*args)
+    c.contains = contains
+busy(3)
+assert not c.publish(["T"], "a", 60, "main")[0]
+assert c.remote_refs("refs/heads/main") == main and c.held_by(c.current("T")[1], "a")
+busy(2)
+assert c.publish(["T"], "a", 60, "main") == (True, head)
+assert c.remote_refs("refs/heads/main") == {"refs/heads/main": head}
+c.release("T", "a")
+PY
+# With a 3-second claim, a slow machine can't always renew in time, and renewals can take all
+# of publish's tries. run first renews after 3.75 seconds, close to when publish starts.
+python3 "$CLAIM" run T --ttl 0.25 -- sh -c 'sleep 3.5; python3 "$CLAIM" publish T --ttl 0.25 >/dev/null && sleep 14 && python3 "$CLAIM" check T' 2> "$W/err"
+rc=$?; expect "a command under run can publish while run renews" $rc 0
+[ $rc = 0 ] || cat "$W/err"
 
 # A shorter ttl never moves the expiry earlier
 expiry() { as x list | awk -F '\t' '$1 == "T" {print $3}'; }
