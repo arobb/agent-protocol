@@ -5,7 +5,7 @@ on:
   issue_comment:       # always runs the workflow and code on the default branch
     types: [created]
 permissions:
-  contents: write      # claims, request records and the published branch
+  contents: write      # claims and request records
   issues: write        # the reply
 # Don't add a concurrency group. GitHub cancels waiting runs in one, which drops requests.
 jobs:
@@ -17,7 +17,6 @@ jobs:
       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: claim-broker
     steps:
       # A member or collaborator can have read access only, so require write access too.
       - name: check the author
@@ -30,12 +29,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ssh-key: ${{ secrets.BROKER_DEPLOY_KEY }}   # the job's token is used if this is unset
       - name: run the request
         env:
           COMMENT: ${{ github.event.comment.body }}
           REQUESTED_AT: ${{ github.event.comment.created_at }}   # a job that starts too late does nothing
-          BROKER_BRANCH: ${{ github.event.repository.default_branch }}
         run: python3 -I hosted/broker.py <<< "$COMMENT" > "$RUNNER_TEMP/result.json"
       - name: reply
         env:

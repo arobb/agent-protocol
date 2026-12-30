@@ -9,14 +9,14 @@
 #
 # FAULTS is a command that runs a claim command with a fault, like git_faults.sh. A
 # backend that doesn't use git needs its own. Without it, the fault tests fail.
-# Set SUPERVISOR=no for a backend that has no run command. A pass then covers claims and
-# publishing, but not supervision.
-if [ -z "$1" ]; then sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 2; fi
+# Set SUPERVISOR=no for a backend that has no run command, and PUBLISH=no for one that has no
+# publish command. A pass then doesn't cover supervision or publishing.
+if [ -z "$1" ]; then sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2; fi
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 REMOTE=$1
 export CLAIM_CMD=${2:-"python3 $ROOT/claim.py"} PYTHONDONTWRITEBYTECODE=1
 FAULTS=${FAULTS-$ROOT/tests/git_faults.sh}
-SUPERVISOR=${SUPERVISOR:-yes}
+SUPERVISOR=${SUPERVISOR:-yes}; PUBLISH=${PUBLISH:-yes}
 TTL=${TTL:-3}; BRANCH=${BRANCH:-main}
 short=$(awk "BEGIN {print $TTL / 60}")
 id=$(date +%s)-$$; A=task-$id; B=path:$id
@@ -61,6 +61,7 @@ Y=$(as x claim "$A"); expect "expired claim can be taken over" $? 0
 as "$X" renew "$A"; expect "old identity can't renew" $? 1
 as "$X" release "$A"; expect "old identity can't release" $? 1
 
+if [ "$PUBLISH" = yes ]; then
 git checkout -q -B work "$(git rev-parse -q --verify origin/$BRANCH)" 2>/dev/null || git checkout -q --orphan work
 commit "conformance $id"; was=$(tip)
 as "$X" publish --branch "$BRANCH" "$A" >/dev/null; expect "old identity can't publish" $? 1
@@ -72,6 +73,9 @@ as "$Y" check "$A"; expect "publish keeps the claim" $? 0
 git commit -q --amend --allow-empty -m "conformance $id, rewritten" --author="t <t@t>" 2>/dev/null ||
   git -c user.name=t -c user.email=t@t commit -q --amend --allow-empty -m "conformance $id, rewritten"
 as "$Y" publish --branch "$BRANCH" "$A" >/dev/null; expect "publish is refused when main has other commits" $? 1
+else
+  echo "SKIP the publish tests, because PUBLISH is $PUBLISH"
+fi
 as "$Y" release "$A"
 
 if [ "$SUPERVISOR" = yes ]; then
@@ -92,11 +96,12 @@ fi
 with() { local name=$1; shift; AGENT_ID=$name $FAULTS "$@" 2>/dev/null; }
 one_of() { case " $2 " in *" $1 "*) echo yes;; *) echo "$1";; esac; }
 if [ -z "$FAULTS" ]; then echo "FAIL fault tests: no FAULTS command"; exit 1; fi
-git fetch -q origin; git reset -q --hard "origin/$BRANCH"
+[ "$PUBLISH" != yes ] || { git fetch -q origin; git reset -q --hard "origin/$BRANCH"; }
 
 X=$(with x lose-reply $CLAIM_CMD claim "$A"); expect "acquire succeeds when only the reply is lost" $? 0
 as "$X" check "$A"; expect "and the identity is live" $? 0
 with "$X" lose-reply $CLAIM_CMD renew "$A"; expect "renew succeeds when only the reply is lost" $? 0
+if [ "$PUBLISH" = yes ]; then
 commit "reply $id"
 with "$X" lose-reply $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null; expect "publish succeeds when only the reply is lost" $? 0
 [ "$(tip)" = "$(git rev-parse HEAD)" ]; expect "and main has the commit" $? 0
@@ -104,6 +109,7 @@ with "$X" drop $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null; expect "pu
 commit "drop $id"; was=$(tip)
 with "$X" drop $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null; expect "a dropped publish is an unknown outcome" $? 2
 [ "$(tip)" = "$was" ]; expect "and main does not change" $? 0
+fi
 as "$X" release "$A"
 with x drop $CLAIM_CMD claim "$A" >/dev/null; expect "a dropped acquire is an unknown outcome" $? 2
 X=$(as x claim "$A"); expect "and the resource is still free" $? 0
@@ -116,10 +122,11 @@ as "$X" check "$A"; expect "and prints the identity that it tried" $? 0
 printf '#!/bin/sh\nsleep %s\n' "$((TTL + 1))" > "$W/wait"; chmod +x "$W/wait"
 with x before "$W/wait" $CLAIM_CMD claim "$B" --ttl "$short" >/dev/null
 expect "acquire doesn't report success after its own expiry" "$(one_of $? "1 2")" yes
-commit "short $id"
+[ "$PUBLISH" != yes ] || commit "short $id"
 expiry() { as x list | awk -F '\t' -v a="$A" '$1 == a {print $3}'; }
 was=$(expiry)
-as "$X" renew "$A" --ttl "$short" && as "$X" publish --branch "$BRANCH" "$A" --ttl "$short" >/dev/null
+as "$X" renew "$A" --ttl "$short" &&
+  { [ "$PUBLISH" != yes ] || as "$X" publish --branch "$BRANCH" "$A" --ttl "$short" >/dev/null; }
 expect "renew and publish accept a shorter ttl" $? 0
 [ -n "$was" ] && awk -v a="$was" -v b="$(expiry)" 'BEGIN {exit !(b >= a)}'; expect "and never move the expiry earlier" $? 0
 as "$X" release "$A"; X=$(as x claim "$A"); git fetch -q origin
@@ -136,7 +143,8 @@ cat > "$W/takeover-publish" <<'S'
 AGENT_ID=$(cat "$W/new") $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null
 S
 chmod +x "$W/takeover" "$W/takeover-publish"; export BRANCH
-for action in renew release publish; do
+actions="renew release"; [ "$PUBLISH" != yes ] || actions="$actions publish"
+for action in $actions; do
   export OLD=$X; was=$(tip)
   case $action in publish) args="--branch $BRANCH";; *) args=;; esac
   with "$X" before "$W/takeover" $CLAIM_CMD $action $args "$A" >/dev/null
@@ -145,10 +153,12 @@ for action in renew release publish; do
   expect "and the new holder and main are unchanged" $? 0
   as "$(cat "$W/new")" release "$A"; X=$(as x claim "$A")
 done
+if [ "$PUBLISH" = yes ]; then
 export OLD=$X
 with "$X" before "$W/takeover-publish" $CLAIM_CMD publish --branch "$BRANCH" "$A" >/dev/null
 expect "publish doesn't report another agent's push as its own" "$(one_of $? "1 2")" yes
 as "$(cat "$W/new")" release "$A"
+fi
 
 if [ "$SUPERVISOR" != yes ]; then exit $failed; fi
 
