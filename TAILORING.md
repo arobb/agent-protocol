@@ -78,7 +78,7 @@ If a cheap experiment can settle the question, run it instead of reading more.
 
 ## Step 4. Write PROJECT.md
 
-Fill in `PROJECT.template.md`. Keep it under 100 lines.
+Fill in `PROJECT.template.md`. Keep it within the word limit stated at its top.
 
 - Include only what an agent can't find out quickly by itself.
 - Write each command exactly as an agent would run it.
@@ -96,7 +96,7 @@ Copy `AGENTS.template.md` into the project as `AGENTS.md`, and fill in the proje
 
 ## Step 5. Build the gates
 
-Make building the checks, the contract generators and the access limits the first tasks, before any feature work.
+Make building the checks, the contract generators and the access limits the first tasks, before any feature work. In each task that runs before `PROJECT.md` is approved, write that it is part of tailoring, because workers and verifiers otherwise stop without an approved `PROJECT.md`.
 
 On GitHub, start from `.github/rulesets/protect-main.json` in the agent-protocol repository. It requires a pull request and a passing check for every change to main. Replace `claim` in it with the name of a job that runs on every pull request, and ask a human with admin access to import it. Section 6 of `PROTOCOL.md` describes how to merge while it is active.
 
@@ -132,6 +132,6 @@ Go back to the relevant step when:
 
 ## Step 8. Send lessons back
 
-At each milestone, propose changes to `PROTOCOL.md` or to the starting points table.
-A lesson goes into `PROTOCOL.md` only if it held in two or more projects. Otherwise it stays in that project's `PROJECT.md`.
+At each milestone, propose changes to `PROTOCOL.md`, to `WORKER.md` or to the starting points table.
+A lesson goes into `PROTOCOL.md` or `WORKER.md` only if it held in two or more projects. Otherwise it stays in that project's `PROJECT.md`.
 For every rule added, look for one to remove.

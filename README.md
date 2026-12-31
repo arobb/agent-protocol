@@ -28,7 +28,7 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 2. Copy `PROTOCOL.md`, `WORKER.md`, `AGENTS.template.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py`, `checkpoint.py` and `loop.py` into the project. Step 4 of `TAILORING.md` copies `AGENTS.template.md` as `AGENTS.md`. If any agent can't run git, copy `hosted/README.md` too. If you redistribute the protocol, include `LICENSE`.
 3. Tell one agent: "Follow TAILORING.md for this project."
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
-5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge. It must tell each agent it starts that `do-task` started it, and give its task id and role.
+5. Write `do-task`, the project's script that does what sections 5 and 6 of `PROTOCOL.md` assign to it. It must tell each agent it starts that `do-task` started it, and give its task id and role.
 
 To upgrade, replace the copied files. Your project-specific rules in `PROJECT.md` stay unchanged.
 
@@ -46,7 +46,7 @@ Claims are refs on the git remote under `refs/claims/`. If your host rejects tho
 
 ```
 export CHECKPOINT_TO=remote    # or the absolute path of a folder
-checkpoint.py save T-014 --meta status.json
+checkpoint.py save T-014 --meta -    # JSON on stdin
 checkpoint.py list T-014
 checkpoint.py resume T-014 <id>
 ```

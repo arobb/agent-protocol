@@ -1,10 +1,20 @@
-# Claims for agents that can't run git
+# Claims and tasks for agents that can't run git
 
 Word limit: 1700.
 
-An agent that can comment on a GitHub issue uses this broker to claim, renew, check and release. Each comment starts a GitHub Actions job, which runs the project's own `claim.py` and replies with the result. The rules in `CLAIMS.md` apply. To merge, the agent opens a pull request and sends `check` for all its claims just before it merges, as section 6 of `PROTOCOL.md` describes.
+An agent that can comment on a GitHub issue uses this broker to claim, renew, check and release. Each comment starts a GitHub Actions job, which runs the project's own `claim.py` and replies with the result. The rules in `CLAIMS.md` apply.
 
 The broker passes the shared tests in `tests/conformance.sh`, except those for supervision and publishing, against a local repository. An earlier version ran on GitHub in a sandbox on 2026-12-29, where agents used it directly and through the ChatGPT connector.
+
+## Run a task
+
+These steps replace `claim.py run` and `do-task`, and you do their work. Sections 5 and 6 of `PROTOCOL.md` still apply. Any agent you start does only the task and role you give it.
+
+1. Send `claim` for the task and every unmergeable file it touches. Renew until you finish. Send `release` whenever you stop. Then follow "Work left behind" in section 5.
+2. For worker steps, follow `WORKER.md` or start a worker. Commit with your own tools. You can't use `checkpoint.py`, so if you stop early, report any work that isn't on the task branch.
+3. Open a pull request. If you couldn't run the task's check, wait for its result there, then mark the task `done`. If nothing runs it, stop and report.
+4. Start a verifier with a fresh context. If you can't, verify only a change you wrote no part of. Otherwise leave the pull request open and report that it needs a verifier.
+5. When section 6 allows the merge, send `check` for all claims, merge at once, and clean up.
 
 ## Setup
 
