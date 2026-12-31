@@ -3,10 +3,10 @@
 Word limit: 1600.
 
 These rules apply to several agents building one project in one git repository.
-This file is the same in every project. Do not edit it inside a project.
+This file and `WORKER.md` are the same in every project. Do not edit either inside a project.
 Everything project-specific lives in `PROJECT.md`, written by following `TAILORING.md`.
 
-If `PROJECT.md` is missing or not approved, stop and run `TAILORING.md` first.
+If `PROJECT.md` is missing or not approved, stop and run `TAILORING.md` first. A worker or verifier stops and reports instead, unless its task is part of tailoring.
 
 ## 1. Invariants
 
@@ -63,6 +63,8 @@ Out of scope:
 Notes from earlier attempts:
 ```
 
+The status that counts is the one on current main. The worker sets `done` in the same change as the work, so main shows `done` only after the change merges. Unfinished work is never marked `done`, including in a checkpoint.
+
 The task file doesn't record whether a task is claimed or in review. A task is claimed while a live claim exists, and in review while an open change exists.
 
 ## 5. Task loop
@@ -73,19 +75,19 @@ The harness (the program that runs the agents) runs each task, from first edit t
 claim.py run T-014 path:hw/pcb/main.kicad_pcb -- ./do-task T-014
 ```
 
-`do-task` is the project's script that starts a worker, then a verifier, then merges as section 6 describes. List a `path:` claim for every unmergeable file the task touches. `claim.py` renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Agents never manage claims themselves. `CLAIMS.md` has the rules that any other claim tool must follow.
+`do-task` is the project's script that starts a worker, then a verifier, then merges and cleans up as section 6 describes. List a `path:` claim for every file the task touches that `PROJECT.md` lists as unmergeable. `do-task` tells the worker which claims the run holds. `claim.py list` shows them beside its `AGENT_ID`. `claim.py` renews claims while the script runs, releases them when it ends, and stops the script if a claim is lost. Workers and verifiers never manage claims. An agent that can't run git follows "Run a task" in `hosted/README.md` instead of this command. `CLAIMS.md` has the rules that any other claim tool must follow.
 
 1. Pick an `open` task whose dependencies are `done`. If the claim is refused, pick another.
 2. The worker reads the task and the contracts it touches, and other files only as needed.
 3. The worker makes the change, then runs the task's check and the workstream's gates (the checks required before a merge).
-4. The worker submits the change with the task id, what changed, and the check output.
-5. If the worker can't finish, it follows "When you stop before the merge" in `WORKER.md`, writing its task file notes before it saves the checkpoint.
+4. The worker commits the change and hands it to `do-task` with the task id, what changed, and the check output.
+5. If the worker can't finish, it follows "When you stop before the merge" in `WORKER.md`.
 
-A checkpoint is a copy of unfinished work, stored apart from main where it survives the loss of the workspace. "When you stop before the merge" in `WORKER.md` says when the worker saves one and gives the command.
+A checkpoint is a copy of unfinished work, stored apart from main where it survives the loss of the workspace. "When you stop before the merge" in `WORKER.md` says when the worker saves one, how, and what to report.
 
-`status.json` holds the task's status, the checks run with their exit codes, the known failures and the next action. The project sets `CHECKPOINT_TO`. If `save` fails, the work is not saved. Report the blocker, and don't send the work anywhere else. If `save` warns that it couldn't include some files, name them in the stop report.
+`status.json` holds the task's status, the checks run with their exit codes, the known failures and the next action. The project sets `CHECKPOINT_TO`, and `save` fails while it is unset. If `save` fails, the work is not saved.
 
-To continue a task, take a new claim. Then, in a clean clone, find and resume the checkpoint as "Each session" in `WORKER.md` describes, including what to do if it is missing or corrupt. A checkpoint is not an approval, a merge or a claim. Before publishing, update to current main, check the task's dependencies and contracts again, re-run every gate and get a new verification. Run `checkpoint.py drop T-014` after the merge, while the claim is still live.
+To continue a task from a checkpoint, start a new `claim.py run`, because `resume` refuses a checkpoint that was saved under the current claim. Then, in a clean clone, find and resume the checkpoint as "Each session" in `WORKER.md` describes, including what to do if it is missing or corrupt. A checkpoint is not an approval, a merge or a claim. Before publishing, update to current main, check the task's dependencies and contracts again, re-run every gate and get a new verification.
 
 A task waiting on a human holds no claim. The planner schedules nothing else on its unmergeable files until the answer arrives.
 
@@ -94,13 +96,11 @@ A task waiting on a human holds no claim. The planner schedules nothing else on 
 The verifier sees the task, the diff, the contracts and the gate results. It does not see the worker's reasoning.
 The verifier returns pass, or fail with a reproducible reason. "Looks good" is not a result.
 
-Merge through a pull request:
+`do-task` merges through a pull request:
 
 1. Push the change with `claim.py publish T-014 path:hw/pcb/main.kicad_pcb --branch <task branch>`, listing every claim the task started with. Open a pull request.
 2. Wait for the gates and the verifier to pass.
 3. Run `claim.py check` for each claim, then merge at once. Keep the claims until the merge finishes.
-
-An agent that can't run git pushes the branch with its own tools and sends `check` as `hosted/README.md` describes.
 
 Merge only when all of these are true:
 
@@ -113,6 +113,14 @@ A merge that meets these conditions needs no human approval, unless `PROJECT.md`
 The host doesn't check claims when it merges. A worker that stalls after its last check can therefore still merge after another agent has taken over its task. Its branch has to contain current main and pass the gates, so the likely result is duplicate or outdated work, which a revert removes. If merging to main starts something that can't be undone, such as a deployment or an order, put a human approval in front of that step.
 
 Without a host that has pull requests, `claim.py publish` can push to main directly. It updates main and the claims in one push, which the remote rejects if any claim was lost. It protects main only from agents that use it.
+
+### Clean up after the merge
+
+`do-task` runs `checkpoint.py drop T-014` if the task has checkpoints, while the claim is still live, and then cleans up. The session that ran `claim.py run` removes anything that `do-task` left. Neither needs to ask a human.
+
+1. Confirm that the change is merged, that the task branch has no commit that the merge left out, and that the task's worktrees hold no uncommitted work.
+2. Remove the worktrees, local and remote branches and scratch files that the task's agents created.
+3. Keep something only for a reason, such as unmerged work, and state the reason in the report.
 
 ## 7. Contracts
 
