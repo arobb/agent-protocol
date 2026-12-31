@@ -20,7 +20,7 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
 | `checkpoint.py` | Saves unfinished work so that another agent can resume it. Needs `claim.py` |
 | `hosted/` | Runs `claim.py` in GitHub Actions for agents that can write to GitHub but can't run git |
-| `adapters/` | How a host or orchestration layer maps to the core. `adapters/orca.md` covers running the task loop under Orca |
+| `adapters/` | Maps the core to other tools. `orca.md` covers Orca, and is untested |
 
 ## Use it in a project
 
