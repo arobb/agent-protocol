@@ -13,7 +13,7 @@ failed=0
 expect() { # name, actual, wanted
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got $2, wanted $3"; sed 's/^/     /' "$W/out" "$W/err"; failed=1; fi
 }
-clean() { rm -f "$W"/pid-* "$W/late" "$W/working" "$W/held"; : > "$W/runs"; }
+clean() { rm -f "$W"/pid-* "$W/late" "$W/working" "$W/held" "$W/finished"; : > "$W/runs"; }
 # loop <options> runs loop.py on an empty list of runs, and leaves its exit code in rc
 loop() { clean; python3 "$LOOP" "$@" > "$W/out" 2> "$W/err"; rc=$?; }
 ended() { # name, exit code, tasks that ran, last line
@@ -32,7 +32,9 @@ echo "$*" >> "$W/runs"
 case $1 in
   fail*) exit "${1#fail-}" ;;
   hang) echo $$ > "$W/pid-task"; python3 "$CLAIM" list | cut -f1 | sort | paste -s -d ' ' - > "$W/held"
-    touch "$W/late"; echo x > "$W/working"; exec sleep 100 ;;
+    touch "$W/late"; echo x > "$W/working"; sleep 100; touch "$W/finished" ;;
+  signals) while :; do echo y; done 2>/dev/null | head -n 1
+    [ -z "$(sh -c 'kill -XFSZ $$; echo ignored')" ] ;;
 esac
 EOF
 chmod +x do-task
@@ -66,6 +68,8 @@ for code in 1 2 9; do
   loop --ready "echo fail-$code"; ended "do-task isn't retried after exit code $code" 5 "fail-$code" "fail-$code failed"
 done
 expect "no claims are left" "$(claims)" ""
+loop --ready 'echo signals' --runs 1 --minutes 1    # with SIGPIPE ignored, do-task never ends
+ended "do-task gets the default SIGPIPE and SIGXFSZ" 3 "signals" "the limit on runs was reached"
 for code in 1 2 127; do
   loop --ready "echo T; exit $code"; ended "ready exit code $code is an error" 2 "" "error: the ready check failed with exit code $code"
 done
@@ -92,6 +96,13 @@ loop --ready 'printf "T\nU\tpath:b\n"'; ended "every task is refused" 8 "" "the 
 as "$X" release T; as "$Y" release path:b
 mv "$W/origin.git" "$W/away"; loop --ready 'printf "T\nU\n"'; mv "$W/away" "$W/origin.git"
 ended "an error while claiming isn't a refusal" 2 "" "error: T stopped before do-task started"
+mkdir "$W/nogit"; ln -s "$(command -v sh)" "$W/nogit/sh"; python=$(python3 -c 'import sys; print(sys.executable)')
+clean; PATH="$W/nogit" "$python" "$LOOP" --ready 'printf "T\nU\n"' > "$W/out" 2> "$W/err"; rc=$?
+ended "neither is a missing git" 2 "" "error: T stopped before do-task started"
+ref=refs/claims/$(python3 -c 'import hashlib; print(hashlib.sha256(b"T").hexdigest()[:20])')
+git push -q origin "$(git -c user.name=t -c user.email=t@t commit-tree -m 'not JSON' "$(git mktree </dev/null)"):$ref"
+loop --ready 'printf "T\nU\n"'; ended "neither is a claim that can't be read" 2 "" "error: T stopped before do-task started"
+git push -q origin ":$ref"
 mv do-task "$W/do-task"; loop --ready 'printf "T\nU\n"'; mv "$W/do-task" do-task
 ended "neither is a missing do-task" 5 "" "T failed"
 
@@ -99,7 +110,7 @@ ended "neither is a missing do-task" 5 "" "T failed"
 stopped() { # name
   expect "$1: do-task held every claim" "$(cat "$W/held")" 'hang path:a $(touch pwned) b path:c'
   expect "$1: the claims are released" "$(claims)" ""
-  gone "$W/pid-task"; expect "$1: do-task has stopped" $? 0
+  gone "$W/pid-task" && [ ! -e "$W/finished" ]; expect "$1: do-task was stopped before it finished" $? 0
   claims | awk '{print "delete " $3}' | git -C "$W/origin.git" update-ref --stdin
 }
 hang='printf "hang\tpath:a \$(touch pwned) b\tpath:c\n"'
@@ -110,9 +121,9 @@ for sig in TERM INT HUP; do
   wait_for "$W/working"; kill -$sig $pid; kill -$sig $pid 2>/dev/null; wait $pid; rc=$?
   ended "SIG$sig, sent twice" $((128 + $(kill -l $sig))) "hang" "signal $(kill -l $sig)"; stopped "SIG$sig"
 done
-clean; python3 "$LOOP" --ready 'echo $$ > "$W/pid-ready"; exec sleep 100' > "$W/out" 2> "$W/err" & pid=$!
+clean; python3 "$LOOP" --ready 'echo $$ > "$W/pid-ready"; sleep 100; touch "$W/finished"' > "$W/out" 2> "$W/err" & pid=$!
 wait_for "$W/pid-ready"; kill $pid; wait $pid; rc=$?; ended "a signal during the ready check" 143 "" "signal 15"
-gone "$W/pid-ready"; expect "stops the ready check" $? 0
+gone "$W/pid-ready" && [ ! -e "$W/finished" ]; expect "stops the ready check before it finishes" $? 0
 loop --ready 'sleep 100 & echo $! > "$W/pid-ready"; exit 3'; gone "$W/pid-ready"; expect "a process that the ready check leaves is stopped" $? 0
 GRACE=1 late --ready 'trap "" TERM; echo $$ > "$W/pid-ready"; touch "$W/late"; for i in $(seq 100); do sleep 1; done'
 ended "a command that ignores SIGTERM" 2 "" "error: the ready check timed out"

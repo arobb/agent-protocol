@@ -14,6 +14,8 @@ Before each run, loop.py runs the ready command with `sh -c`. Its exit code mean
   3      nothing is ready
   4      only items waiting for a person are left
   other  an error, which stops the loop (a script that crashes usually exits with 1 or 2)
+If another tool fails inside the command, exit with 1 instead of that tool's own code,
+which could be 3 or 4.
 With 0, it prints one line for each ready task, in the order to try them. A line has the
 task id, then path:<file> for each unmergeable file, separated by tabs. An id has only
 letters, digits, ".", "_" and "-", and starts with a letter or digit. A file can't start
@@ -22,10 +24,10 @@ should leave out tasks that another agent has claimed.
 
 Exit codes, which the last line of output explains:
   0      nothing is ready
-  2      wrong usage, or an error in the ready check or before do-task started
+  2      wrong usage, or an error in the ready check or while taking the claims
   3      do-task ran --runs times and work is still ready
   4      only items waiting for a person are left
-  5      do-task failed, or lost a claim
+  5      do-task failed, lost a claim, or is missing or not executable
   6      a run reached --minutes
   7      3 runs in a row left the ready check's output unchanged, so they finish nothing
   8      the claims for every ready task were refused
@@ -35,6 +37,7 @@ Exit codes, which the last line of output explains:
 and waits up to 60 seconds before it sends SIGKILL, because claim.py can need 40 seconds
 to stop do-task and release its claims. Whatever stops the loop must wait that long too.
 claim.py stops do-task's process group. do-task has to stop any process outside that group.
+If the loop is killed with SIGKILL, claim.py and do-task keep running and hold the claims.
 """
 import argparse
 import os
@@ -49,8 +52,14 @@ READY, NOTHING, WAITING = 0, 3, 4    # exit codes of the ready command
 GRACE = 60
 UNCHANGED = 3    # more than 1, because a run may save a checkpoint for the next one
 # claim.py run exits with 1 for a refused claim and also when its command does. This starts
-# do-task after creating a file, so a missing file shows that do-task never started.
-START = "import os, sys; open(sys.argv[1], 'w').close(); os.execvp(sys.argv[2], sys.argv[2:])"
+# do-task after creating a file, so a missing file shows that do-task never started. Python
+# ignores two signals at startup, and do-task would inherit that and never end some pipelines.
+START = """import os, signal, sys
+for name in ("SIGPIPE", "SIGXFSZ"):
+    if hasattr(signal, name):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
+open(sys.argv[1], "w").close()
+os.execvp(sys.argv[2], sys.argv[2:])"""
 
 signalled = 0    # the handler only sets this, so a second signal can't interrupt a stop
 
