@@ -1,5 +1,7 @@
 # Project: <name>
 
+Word limit: 400.
+
 - Protocol version: 0.2
 - Status: draft | approved by <human> on <date>
 
