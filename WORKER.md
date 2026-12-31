@@ -24,7 +24,7 @@ Write in the task file what you tried and learned. Report the checkpoint id, or 
 
 ## Stop the whole run and report when
 
-- The budget is used up.
+- A budget is used up.
 - Main is broken and one repair attempt failed.
 - A check is found to be wrong.
 - A whole cycle ended with no merged work.

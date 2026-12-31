@@ -38,7 +38,7 @@ Agents compare expiry with their own clocks, so the clocks must agree to within 
 
 ## Supervision
 
-A supervisor starts the worker, renews its claims, and stops it before the claims expire. `claim.py run` does this for a local command. If the supervisor dies, the worker can keep running. Rule 3 then stops it from using `claim.py publish`, but not from merging a pull request.
+A supervisor starts the worker, renews its claims, and stops it before the claims expire. `claim.py run` does this for a local command.
 
 The `run` tests cover only local commands. A supervisor for hosted agents must show separately that it can stop a worker by a deadline. If it can only ask the worker to stop, report supervision as cooperative.
 
