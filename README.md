@@ -19,17 +19,18 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | `CLAIMS.md` | Rules that any claim backend must follow, and which backends pass |
 | `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
 | `checkpoint.py` | Saves unfinished work so that another agent can resume it. Needs `claim.py` |
+| `loop.py` | Runs `do-task` for each ready task, within limits |
 | `hosted/` | Runs `claim.py` in GitHub Actions for agents that can write to GitHub but can't run git |
 
 ## Use it in a project
 
 1. Build a rough prototype first.
-2. Copy `PROTOCOL.md`, `WORKER.md`, `AGENTS.template.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py` and `checkpoint.py` into the project. Step 4 of `TAILORING.md` copies `AGENTS.template.md` as `AGENTS.md`. If any agent can't run git, copy `hosted/README.md` too. If you redistribute the protocol, include `LICENSE` too.
+2. Copy `PROTOCOL.md`, `WORKER.md`, `AGENTS.template.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py`, `checkpoint.py` and `loop.py` into the project. Step 4 of `TAILORING.md` copies `AGENTS.template.md` as `AGENTS.md`. If any agent can't run git, copy `hosted/README.md` too. If you redistribute the protocol, include `LICENSE`.
 3. Tell one agent: "Follow TAILORING.md for this project."
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
 5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge. It must tell each agent it starts that `do-task` started it, and give its task id and role.
 
-To upgrade, replace the copied files. Replacing them leaves your project-specific rules in `PROJECT.md` unchanged.
+To upgrade, replace the copied files. Your project-specific rules in `PROJECT.md` stay unchanged.
 
 ## Claims
 
@@ -67,6 +68,7 @@ Section 6 of `PROTOCOL.md` describes how agents merge while the ruleset is activ
 ```
 tests/test_claim.sh
 tests/test_checkpoint.sh
+tests/test_loop.sh
 tests/test_broker.sh
 tests/conformance.sh <disposable-remote> [claim command]
 ```
