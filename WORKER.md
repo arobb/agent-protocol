@@ -19,9 +19,10 @@ The harness runs each task under `claim.py run`, which holds the claim and start
 
 Save a checkpoint before a planned stop, a handoff or a context reset, and at least every 15 minutes during a long task:
 `checkpoint.py save <task> path:<files> --meta status.json`
+`checkpoint.py --help` lists the fields of `status.json`.
 Write in the task file what you tried and learned. Report the checkpoint id, or say why none could be saved. If `CHECKPOINT_TO` is unset, the save fails; don't send the work elsewhere.
 
-## Stop and report the whole run when
+## Stop the whole run and report when
 
 - The budget is used up.
 - Main is broken and one repair attempt failed.
