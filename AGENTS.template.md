@@ -4,6 +4,6 @@ Word limit: 150.
 
 Continue <project>.
 
-Each session: read `WORKER.md`, then resume the task's checkpoint if there is one, or claim a new task. Finish it or save a checkpoint, then stop.
+Each session: run `./do-task`. It picks the next task, holds the claim, and sends you to `WORKER.md` for the work. It opens the pull request and merges after your checks and the verifier pass. Stop when `do-task` stops.
 
 Read `PROTOCOL.md` and `PROJECT.md` the first time you work on this project, and whenever a situation named in `WORKER.md` sends you there.
