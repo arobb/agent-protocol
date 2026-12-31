@@ -1,5 +1,7 @@
 # agent-protocol
 
+Word limit: 700.
+
 This repository holds a small, reusable protocol for several coding agents working in one git repository. Agents ask a human to approve actions that leave the repository or can't be undone, and changes to the project's goals.
 
 Every project uses the same `PROTOCOL.md`. After prototyping, each project researches its needs and records its own settings in `PROJECT.md`.
@@ -9,9 +11,11 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | File | Purpose |
 |---|---|
 | `PROTOCOL.md` | Rules that are the same in every project |
+| `WORKER.md` | One page for an ordinary task, pointing to other files for named situations |
 | `WRITING.md` | How agents write docs, task notes, commit messages and replies |
 | `TAILORING.md` | How to turn a prototype into an approved `PROJECT.md` |
 | `PROJECT.template.md` | What tailoring fills in |
+| `AGENTS.template.md` | Starting point for an agent. A project copies it as `AGENTS.md`, so "Continue \<project\>" is enough to start a session |
 | `CLAIMS.md` | Rules that any claim backend must follow, and which backends pass |
 | `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
 | `checkpoint.py` | Saves unfinished work so that another agent can resume it. Needs `claim.py` |
@@ -20,10 +24,10 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 ## Use it in a project
 
 1. Build a rough prototype first.
-2. Copy `PROTOCOL.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py` and `checkpoint.py` into the project. If you redistribute it, include `LICENSE` too.
+2. Copy `PROTOCOL.md`, `WORKER.md`, `AGENTS.template.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py` and `checkpoint.py` into the project. Step 4 of `TAILORING.md` copies `AGENTS.template.md` as `AGENTS.md`. If any agent can't run git, copy `hosted/README.md` too. If you redistribute the protocol, include `LICENSE` too.
 3. Tell one agent: "Follow TAILORING.md for this project."
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
-5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge.
+5. Write `do-task`, the project's script that runs a worker, then a verifier, then the merge. It must tell each agent it starts that `do-task` started it, and give its task id and role.
 
 To upgrade, replace the copied files. Replacing them leaves your project-specific rules in `PROJECT.md` unchanged.
 

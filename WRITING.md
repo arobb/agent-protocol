@@ -1,5 +1,7 @@
 # Writing profile
 
+Word limit: 700.
+
 Follow this profile when you write docs, code comments, commit messages, PR descriptions, task notes, or chat replies.
 
 ## Rules

@@ -1,5 +1,7 @@
 # Tailoring procedure (v0.2)
 
+Word limit: 1400.
+
 Run this once per project, after a prototype and before parallel work starts.
 The procedure turns the prototype and `PROTOCOL.md` into an approved `PROJECT.md`.
 
@@ -90,7 +92,7 @@ Choose where checkpoints of unfinished work go, and set `CHECKPOINT_TO` in the h
 
 Claims contain task and file names, so a project that can't publish those also needs an authorized private `CLAIM_REMOTE`. A checkpoint doesn't hold the content of submodules or Git LFS files. `save` warns about changed ones, so choose another way to save them.
 
-Keep `AGENTS.md` to a few lines that tell each agent to read `PROTOCOL.md`, then `PROJECT.md`, then its task.
+Copy `AGENTS.template.md` into the project as `AGENTS.md`, and fill in the project name. "Continue \<project\>" is then enough to start a session, because `AGENTS.md` tells the agent how to run one task.
 
 ## Step 5. Build the gates
 
