@@ -297,6 +297,29 @@ c run T path:b -- true; expect "run is refused if any claim is taken" $? 1
 Z=$(as z claim T); expect "a refused run keeps nothing" $? 0
 as "$Z" release T; as "$Y" release path:b
 
+# What run tells its command. The names are compared as bytes.
+cat > ../resources <<'PY'
+import json, os, sys
+raw = os.environb.get(b"CLAIM_RESOURCES", b"[]")
+try:
+    names = [n.encode() for n in json.loads(raw)]
+except ValueError:
+    names = None
+sys.exit(0 if raw.isascii() and names == [os.fsencode(a) for a in sys.argv[1:]] else 1)
+PY
+odd=$(printf 'path:caf\303\251 \360\237\222\273 "b"\\c')
+c run T path:b "$odd" T -- python3 ../resources T path:b "$odd"
+expect "run passes every requested resource once, in order" $? 0
+LC_ALL=C c run T "$odd" -- python3 ../resources T "$odd"; expect "and the same names in the C locale" $? 0
+CLAIM_RESOURCES='["path:stale"]' c run T -- python3 ../resources T; expect "run replaces an inherited CLAIM_RESOURCES" $? 0
+c run T path:b -- sh -c 'python3 "$CLAIM" run U -- python3 ../resources U'
+expect "a nested run passes only its own resources" $? 0
+c run T path:b -- sh -c 'python3 "$CLAIM" run U -- true && python3 ../resources T path:b'
+expect "and the outer command keeps its list" $? 0
+c run T path:b -- sh -c 'git push -q origin ":$1" && ! python3 "$CLAIM" check path:b && python3 ../resources T path:b' sh \
+  "refs/claims/$(python3 -c 'import hashlib; print(hashlib.sha256(b"path:b").hexdigest()[:20])')"
+expect "the list still has a claim that was lost" $? 0
+
 # Delete a held claim, then let another agent take it
 c run T --ttl 0.1 -- sh -c 'sleep 15; touch "$W/survived"' & pid=$!
 sleep 1.5

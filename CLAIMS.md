@@ -38,7 +38,7 @@ Agents compare expiry with their own clocks, so the clocks must agree to within 
 
 ## Supervision
 
-A supervisor starts the worker, renews its claims, and stops it before the claims expire. `claim.py run` does this for a local command.
+A supervisor starts the worker, renews its claims, and stops it before the claims expire. `claim.py run` does this for a local command, and passes it the claims' identity as `AGENT_ID` and the full list of requested resources as `CLAIM_RESOURCES`. `claim.py --help` defines the format.
 
 The `run` tests cover only local commands. A supervisor for hosted agents must show separately that it can stop a worker by a deadline. If it can only ask the worker to stop, report supervision as cooperative.
 
