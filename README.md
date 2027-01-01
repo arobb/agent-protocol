@@ -72,6 +72,7 @@ tests/test_checkpoint.sh
 tests/test_loop.sh
 tests/test_do_task.sh [group ...]
 tests/test_broker.sh
+tests/test_version.sh
 tests/conformance.sh <disposable-remote> [claim command]
 ```
 

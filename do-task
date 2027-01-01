@@ -41,14 +41,17 @@ Settings, in the environment. All of them are required:
 Both commands are split like a shell command line, but no shell runs them. They start in the
 project's root. do-task removes the variables that start with GIT_, except those for names,
 passwords, SSH, HTTP, TLS and proxies, and GIT_CONFIG_GLOBAL, _SYSTEM, _NOSYSTEM, _COUNT, _KEY_
-and _VALUE_. It adds a setting to the last three that turns off Git's automatic maintenance,
-which could run hooks or go on in the background. The agent command also doesn't get the last
-three, AGENT_ID, or any CLAIM_, CHECKPOINT_ or DO_TASK_ variable. It gets the rest of the
-environment, including any credentials there.
+and _VALUE_. With the last three, it turns off Git's automatic maintenance, which could go on in
+the background, and hooks in the project. The agent command also doesn't get the last three,
+AGENT_ID, or any CLAIM_, CHECKPOINT_ or DO_TASK_ variable. It gets the rest of the environment,
+including any credentials there.
 
 do-task works in its own clone, with the project's Git settings. Settings that the project gets
-through includeIf apply there too. A partial clone, or a remote whose URL is a relative path,
-isn't supported, and normally causes an error before an agent starts.
+through includeIf apply there too, and its hooks run there. If GIT_CONFIG_ variables set a
+relative core.hooksPath, do-task runs no hooks. The host command still gets the project's hooks.
+
+A partial clone, or a remote whose URL is a relative path, isn't supported, and normally causes
+an error before an agent starts.
 
 Patterns are separated by spaces, with shell quoting. Only `*` is special, and it also matches
 `/`. A pattern names a path from the project's root, without `.`, `..` or `.git`. It can't
@@ -442,12 +445,17 @@ class Run:
     def __init__(self, task):
         for name in [n for n in os.environ if n.startswith("GIT_") and not n.startswith(ALLOWED)]:
             del os.environ[name]
-        # Automatic maintenance can run hooks, and go on in the background after git ends.
+        # Automatic maintenance can go on in the background after git ends. Hooks in the project
+        # can be files that an agent wrote and someone merged, and even a fetch can run one.
         count = os.environ.get("GIT_CONFIG_COUNT") or "0"
         if not re.fullmatch("[0-9]+", count):
             raise Error("GIT_CONFIG_COUNT isn't a number")
-        os.environ.update({"GIT_CONFIG_COUNT": str(int(count) + 1), "GIT_CONFIG_KEY_" + count: "maintenance.auto",
-                           "GIT_CONFIG_VALUE_" + count: "false"})
+        last = str(int(count) + 1)
+        self.with_hooks = {"GIT_CONFIG_COUNT": last}     # for a command that needs the person's hooks
+        self.hooks = "GIT_CONFIG_VALUE_" + last          # the variable that has do-task's core.hooksPath
+        os.environ.update({"GIT_CONFIG_KEY_" + count: "maintenance.auto", "GIT_CONFIG_VALUE_" + count: "false",
+                           "GIT_CONFIG_KEY_" + last: "core.hooksPath", self.hooks: os.devnull,
+                           "GIT_CONFIG_COUNT": str(int(last) + 1)})
         self.task, self.branch = task, f"task/{task}"
         self.agent, self.host = (shlex.split(setting(n)) for n in ("DO_TASK_AGENT", "DO_TASK_HOST"))
         if not self.agent or not self.host:
@@ -481,7 +489,7 @@ class Run:
         os.makedirs(self.folder, mode=0o700)
         self.made = True
         open(os.path.join(self.folder, MARK), "x").close()
-        where = [git("rev-parse", "--path-format=absolute", *a) for a in (
+        where = [git("rev-parse", "--path-format=absolute", *a, env=self.with_hooks) for a in (
             ["--git-common-dir"], ["--git-path", "objects"], ["--git-path", "hooks"])]
         own = os.path.join(self.folder, "own")
         self.format = "--object-format=" + git("rev-parse", "--show-object-format")
@@ -511,6 +519,9 @@ class Run:
         os.makedirs(".git/info", exist_ok=True)
         with open(".git/info/sparse-checkout", "w") as f:
             f.write("!/*\n")
+        # A relative path, which only a GIT_CONFIG_ variable can still set, would depend on the folder.
+        hooks = git("config", "--type=path", "core.hooksPath", env=self.with_hooks)
+        os.environ[self.hooks] = hooks if os.path.isabs(hooks) else os.devnull
 
     def settings_files(self):
         """Absolute paths of the files that git reads settings from here, in order."""
@@ -529,6 +540,7 @@ class Run:
 
     def execute(self, command, poll=lambda: None, **kw):
         """Run a command in the project's root and return its exit code. Stop it on any exception."""
+        kw.setdefault("env", {**os.environ, **self.with_hooks})
         p = subprocess.Popen(command, cwd=self.project, stdin=subprocess.DEVNULL, **kw)
         try:
             while p.poll() is None:

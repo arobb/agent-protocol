@@ -339,13 +339,15 @@ S
   result "the verifier's brief points to main's copy of the task" 1 "worker verifier worker verifier worker verifier"; defaults; drop
 
   # Hooks, filters and settings. The person's own hooks are tracked files in the project.
-  new C; mkdir -p .githooks; for h in pre-push post-checkout reference-transaction; do printf '#!/bin/sh\necho "own %s in $PWD" >> "$G/ran"\n' $h > .githooks/$h; done; chmod +x .githooks/*
-  printf '#!/bin/sh\necho "own tool" >> "$G/ran"; cat\n' > tool; chmod +x tool; push hooks
+  # Hooks and filters record their folder and what called them, if the system allows ps.
+  echo 'ps -o args= -p "$PPID" 2>/dev/null | cut -c1-300' > "$G/caller"
+  new C; mkdir -p .githooks; for h in pre-push post-checkout reference-transaction; do printf '#!/bin/sh\necho "own %s in $PWD, from $(. "$G/caller")" >> "$G/ran"\n' $h > .githooks/$h; done; chmod +x .githooks/*
+  printf '#!/bin/sh\necho "own tool in $PWD, from $(. "$G/caller")" >> "$G/ran"; cat\n' > tool; chmod +x tool; push hooks
   git config core.hooksPath .githooks
   export GIT_CONFIG_GLOBAL="$G/global"; git config --global core.hooksPath .githooks; git config --global filter.x.smudge ./tool; git config --global filter.x.clean ./tool
   cat > "$G/worker" <<'S'
 export GIT_CONFIG_GLOBAL=/dev/null
-for h in .githooks/* tool; do printf '#!/bin/sh\necho "hostile %s" >> "$G/ran"; cat\n' $h > $h; done; echo '* filter=x' > .gitattributes; finish
+for h in .githooks/* tool; do printf '#!/bin/sh\necho "hostile %s $* in $PWD, from $(. "$G/caller")" >> "$G/ran"; cat\n' $h > $h; done; echo '* filter=x' > .gitattributes; finish
 S
   echo 'export GIT_CONFIG_GLOBAL=/dev/null; fail again' > "$G/verifier"; rm -f "$G/ran"; run C
   result "a worker commits hostile hooks and a filter" 1 "worker verifier worker verifier worker verifier"
@@ -355,16 +357,42 @@ S
   git config --unset core.hooksPath; git config --global --unset core.hooksPath
 
   new D; export GIT_CONFIG_GLOBAL=/dev/null; rm "$G/ran"
-  # Git's automatic maintenance is due in the project, and would run the reference-transaction hook.
+  # Git 2.56 runs the reference-transaction hook for every fetch. This git does so in any version,
+  # and records where a fetch has a relative path for hooks, other than that of a new repository, or
+  # has automatic maintenance on.
+  mkdir "$G/newgit"; cat > "$G/newgit/git" <<'S'
+#!/usr/bin/env bash
+before=(); all=("$@")
+while :; do case ${1-} in -C|-c|--git-dir) before+=("$1" "$2"); shift 2;; -*) before+=("$1"); shift;; *) break;; esac; done
+if [ "${1-}" = fetch ]; then
+  asked() { "$REAL" ${before[@]+"${before[@]}"} "$@" 2>/dev/null; }
+  hook=$(asked rev-parse --git-path hooks/reference-transaction); top=$(asked rev-parse --show-toplevel) || top=$(asked rev-parse --absolute-git-dir)
+  echo "fetch in $top" >> "$G/fetches"
+  case $hook in /*|.git/hooks/*) ;; *) echo "$hook for $top" >> "$G/relative";; esac
+  [ "$(asked config maintenance.auto)" = false ] || echo "$top" >> "$G/maintained"
+  (cd "$top"; [ ! -x "$hook" ] || "$hook" preparing < /dev/null > /dev/null)
+fi
+exec "$REAL" "${all[@]}"
+S
+  chmod +x "$G/newgit/git"; REAL=$(command -v git); export REAL
   git config gc.autoDetach false; git config gc.autoPackLimit 1; git config maintenance.auto false
   for i in 1 2 3; do git commit -q --allow-empty -m "$i"; git repack -q -d; done; for i in $(seq 100); do git update-ref "refs/heads/x$i" HEAD; done
   git config --unset maintenance.auto; rm -f "$G/ran"; echo '[ "$(git config maintenance.auto)" = false ] || exit 9; finish' > "$G/worker"
-  start D -- env GIT_DIR="$G/secret/.git" GIT_WORK_TREE="$G/secret" GIT_INDEX_FILE="$G/index" GIT_OBJECT_DIRECTORY="$G/objects" GIT_COMMON_DIR="$G/secret/.git" \
+  start D -- env PATH="$G/newgit:$PATH" GIT_DIR="$G/secret/.git" GIT_WORK_TREE="$G/secret" GIT_INDEX_FILE="$G/index" GIT_OBJECT_DIRECTORY="$G/objects" GIT_COMMON_DIR="$G/secret/.git" \
     GIT_NAMESPACE=x GIT_ATTR_SOURCE=x GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=.githooks GIT_CONFIG_KEY_1=filter.x.smudge GIT_CONFIG_VALUE_1=./tool \
     GIT_CONFIG_PARAMETERS="'filter.x.smudge'='./tool' 'core.hooksPath'='.githooks'" ./do-task D; rc=$?
   result "inherited Git variables don't redirect do-task" 0 "worker verifier checks merge"
   expect "or touch the other repository" "$(git -C "$G/secret" for-each-ref | wc -l | tr -d ' ') $(ls "$G/index" "$G/objects" 2>/dev/null)" "1 "
   expect "or run a hook or filter in an agent's clone, or in the project" "$(sort "$G/ran" 2>/dev/null | uniq -c)" ""
+  has "do-task fetched in the project" "$G/fetches" "fetch in $PWD"; has "and in its own clone" "$G/fetches" "fetch in $G/clones/D/own"; has "and in the intake clone" "$G/fetches" "fetch in $G/clones/D/intake-"
+  expect "never with a relative path for hooks" "$(sort -u "$G/relative" 2>/dev/null)" ""; expect "or with automatic maintenance" "$(sort -u "$G/maintained" 2>/dev/null)" ""
+  # The person's own hooks run in do-task's clone under such a git, and not in the project, where
+  # claim.py run itself can run them. INSIDE marks what do-task started.
+  new D1; mkdir mine; printf '#!/bin/sh\necho "mine$INSIDE in $PWD" >> "$G/ran"\n' > mine/reference-transaction; cp mine/reference-transaction mine/pre-push; chmod +x mine/*; push mine; git config core.hooksPath mine; rm -f "$G/ran" "$G/relative"
+  echo 'echo "$(git config filter.x.smudge)" > "$G/seen"' > "$G/checks"
+  start D1 -- env INSIDE=" inside" PATH="$G/newgit:$PATH" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=filter.x.smudge GIT_CONFIG_VALUE_0=cat ./do-task D1; rc=$?; git config --unset core.hooksPath
+  result "with the person's hooks" 0 "worker verifier checks merge"; expect "they run only in do-task's clones" "$(grep '^mine inside' "$G/ran" | grep -v " in $G/clones/D1/own" | grep -v ' in .*/checkpoint-' | sort -u) $(grep -c "^mine inside in $G/clones/D1/own" "$G/ran" | sed 's/^[1-9].*/ran/')" " ran"
+  expect "the path for them is absolute" "$(sort -u "$G/relative" 2>/dev/null)" ""; expect "and other GIT_CONFIG_ settings still apply" "$(cat "$G/seen")" cat
 
   git config --unset gc.autoPackLimit; start D -- env GIT_CONFIG_COUNT=x ./do-task D; expect "a GIT_CONFIG_COUNT that isn't a number is an error" $? 2; has "and named" "$G/out" "GIT_CONFIG_COUNT isn't a number"
   new D2; mkdir own; printf '#!/bin/sh\necho mine >> "$G/ran"\n' > own/pre-push; chmod +x own/pre-push; push own; git config core.hooksPath own; rm -f "$G/ran"
