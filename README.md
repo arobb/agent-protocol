@@ -21,6 +21,7 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 | `checkpoint.py` | Saves unfinished work so that another agent can resume it. Needs `claim.py` |
 | `loop.py` | Runs `do-task` for each ready task, within limits |
 | `hosted/` | Runs `claim.py` in GitHub Actions for agents that can write to GitHub but can't run git |
+| `adapters/` | Maps the core to other tools. `orca.md` covers Orca, and is untested |
 
 ## Use it in a project
 
