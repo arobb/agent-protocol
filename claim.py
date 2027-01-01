@@ -24,6 +24,14 @@ Every acquisition gets a new identity, so an old holder can't act on a later cla
 AGENT_ID to it for renew, check, release and publish. If `claim` exits with 2, it prints
 the identity it tried, so that `check` can show whether the claim exists.
 
+`run` also passes CLAIM_RESOURCES, a JSON list of every resource it was asked to claim, in
+order and without duplicates. It lists a claim even after it is lost, which `list` can't do.
+The JSON is ASCII, with \\u escapes for other characters. Names must be UTF-8, and in a UTF-8 or
+C locale each decoded name is exactly as it was given to `run`. To compare a path:<file> with
+git's output, use git's -z option, because git otherwise quotes some names. `run` replaces any
+CLAIM_RESOURCES that it inherits, so a command under a nested `run` sees only the nested run's
+resources.
+
 Each claim is one ref on the remote. Every write says which value it expects to
 replace (--force-with-lease), so when agents race, the remote accepts only one.
 `publish` updates the branch and the claims in one atomic push, so a lost claim
@@ -319,7 +327,8 @@ def run(resources, owner, ttl, command):
                 print(f"refused: {r} is held by {info}", file=sys.stderr)
                 return 1
         child = subprocess.Popen(command, start_new_session=True,
-                                 env={**os.environ, "AGENT_ID": owner})
+                                 env={**os.environ, "AGENT_ID": owner,
+                                      "CLAIM_RESOURCES": json.dumps(resources)})
         while True:
             try:
                 return child.wait(timeout=max(0, min(ttl / 4, stop_at - time.time())))
