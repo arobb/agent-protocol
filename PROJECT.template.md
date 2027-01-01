@@ -2,7 +2,7 @@
 
 Word limit: 1000.
 
-- Protocol version: 0.2
+- Protocol version, as the full tag of the copy:
 - Status: draft | approved by <human> on <date>
 
 Rows marked *example* show the expected level of detail. Replace them.

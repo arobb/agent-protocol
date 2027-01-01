@@ -1,4 +1,4 @@
-# Worker (v0.2)
+# Worker
 
 Word limit: 400.
 
