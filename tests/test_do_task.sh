@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+# Tests do-task with claim.py and checkpoint.py, a fake agent and a fake host, against temporary
+# local repositories. The groups of tests run at the same time, each in its own folder.
+# Arguments select groups. The default is all of them.
+# What should be stopped waits for 100 seconds, and tests wait for files instead of guessing times.
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+unset CLAIM_REMOTE CLAIM_PREFIX CHECKPOINT_PREFIX AGENT_ID CLAIM_RESOURCES
+W=$(mktemp -d "${TMPDIR:-/tmp}/do-task.XXXXXX") && [ -d "$W" ] && W=$(cd "$W" && pwd -P) || exit 2
+trap 'cat "$W"/*/pid-* 2>/dev/null | xargs kill -9 2>/dev/null; chmod -R u+rwx "$W"; rm -rf "${W:?}"' EXIT
+
+# --- The fake agent and host. Each test replaces the files worker, verifier, checks and merge. ---
+cat > "$W/agent" <<'A'
+#!/usr/bin/env bash
+set -eu
+role=$1 brief=$3; cd "$2"
+task=$(git symbolic-ref --short HEAD); task=${task#task/}; start=$(git rev-parse HEAD)
+echo $PPID > "$G/pid-do-task"; echo "$role" >> "$G/log"; cp "$brief" "$G/brief-$role"; pwd > "$G/clone-$role"; env > "$G/env"
+status() { printf -- '---\nid: %s\nstatus: %s    # open | blocked | done\ndepends_on: []\n---\nGoal\n' "$task" "$1" > "tasks/$task.md"; }
+commit() { git add -A; git commit -q --allow-empty -m "${1:-work}"; }
+hand() { git bundle create -q .git/do-task/new HEAD ^main; mv .git/do-task/new .git/do-task/work.bundle; }
+finish() { status done; commit; hand; }
+pass() { echo "pass $start" > .git/do-task/verdict; }
+fail() { printf 'fail %s\n%s\n' "$start" "$1" > .git/do-task/verdict; }
+. "$G/$role"
+A
+cat > "$W/host" <<'H'
+#!/usr/bin/env bash
+set -eu
+action=$1 branch=$2 commit=$3
+echo $PPID > "$G/pid-do-task"; echo "$action" >> "$G/log"
+merge() { # merge <commit> [<expected main>], as a host does
+  local main; main=$(git rev-parse main)
+  git merge-base --is-ancestor "$main" "$1"
+  git update-ref refs/heads/main "$(git commit-tree -m merge -p "$main" -p "$1" "$1^{tree}")" "$main"
+}
+cd "$G/origin.git"; [ "$(git rev-parse "$branch")" = "$commit" ]
+. "$G/$action"
+H
+chmod +x "$W/agent" "$W/host"
+
+expect() { # name, actual, wanted
+  if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got $2, wanted $3"; awk '{print "     " $0}' "$G/out"; touch "$W/failed"; fi
+}
+has() { # name, file, text
+  if grep -qF -- "$3" "$2"; then echo "ok   $1"; else echo "FAIL $1: no '$3' in"; awk '{print "     " $0}' "$2"; touch "$W/failed"; fi
+}
+lacks() { if grep -qF -- "$3" "$2"; then echo "FAIL $1: found '$3' in"; awk '{print "     " $0}' "$2"; touch "$W/failed"; else echo "ok   $1"; fi; }
+wait_for() { local i; for ((i = 0; i < 600; i++)); do [ -s "$1" ] && return; sleep 0.1; done; echo "FAIL no $1"; touch "$W/failed"; }
+defaults() {
+  echo 'echo "$task" > "file-$task"; finish' > "$G/worker"; echo pass > "$G/verifier"
+  echo : > "$G/checks"; echo 'merge "$commit"' > "$G/merge"
+}
+new() { # new <task>... puts open tasks on main and resets the agent and host
+  local t
+  git fetch -q origin; git reset -q --hard origin/main 2>/dev/null; mkdir -p tasks
+  for t in "$@"; do printf -- '---\nid: %s\nstatus: open    # open | blocked | done\ndepends_on: []\n---\nGoal\n' "$t" > "tasks/$t.md"; done
+  push new; defaults
+}
+push() { git add -A; git commit -q --allow-empty -m "$1"; git push -q origin HEAD:refs/heads/main; }
+start() { : > "$G/log"; : > "$G/out"; rm -f "$G/at"; python3 ./claim.py run "$@" > "$G/out" 2>&1; }
+run() { # run <task> [path:<file>...] leaves do-task's exit code in rc
+  start "$@" -- ./do-task "$1"; rc=$?
+}
+result() { # name, exit code, what ran
+  expect "$1" "$rc $(paste -s -d ' ' "$G/log")" "$2 $3"
+}
+last() { tail -n 1 "$G/out"; }
+origin() { git -C "$G/origin.git" "$@"; }
+refs() { origin for-each-ref --format='%(refname)' | sed 's,^refs/checkpoints/.*,checkpoint,' | uniq | paste -s -d ' ' -; }
+clean() { expect "$1" "$(refs) $(ls "$G/clones" 2>/dev/null)" "refs/heads/main "; }
+merges() { origin log --merges --format=%s main | grep -c merge; }
+saved() { origin for-each-ref --sort=-refname --count=1 --format='%(parent)' refs/checkpoints/; }   # the newest saved commit
+
+group() { # group <name> runs the function in the background, with its own remote and project
+  (
+    export G="$W/$1" CHECKPOINT_TO=remote DO_TASK_PROTECTED=.ci/ DO_TASK_UNMERGEABLE='*.pcb'
+    export DO_TASK_AGENT="$W/agent" DO_TASK_HOST="$W/host" DO_TASK_DIR="$G/clones"
+    mkdir "$G" && cd "$G" && touch out log || exit 2
+    git init -q --bare -b main origin.git; git clone -q origin.git project 2>/dev/null; cd project || exit 2
+    cp "$ROOT/do-task" "$ROOT/claim.py" "$ROOT/checkpoint.py" .
+    mkdir .ci hw; echo ci > .ci/build.yml; echo 1 > hw/a.pcb; echo base > base
+    SECONDS=0; "$1"; echo "end $1 after $SECONDS seconds"
+  ) > "$W/$1.log" 2>&1 &
+}
+
+# --- Ordinary runs ---
+ordinary() {
+  new A; run A path:hw/a.pcb
+  result "a task runs from worker to merge" 0 "worker verifier checks merge"
+  clean "and leaves only main"
+  expect "the last line says so" "$(last)" "do-task: A is merged and cleaned up"
+  expect "main has the work, once" "$(origin show main:file-A) $(merges)" "A 1"
+  expect "agents get no variable of claim.py, checkpoint.py or do-task" "$(grep -cE '^(AGENT_ID|CLAIM_|CHECKPOINT_|DO_TASK_)' "$G/env")" 0
+  has "the worker learns its claims" "$G/brief-worker" '["A", "path:hw/a.pcb"]'
+
+  new B; echo 'if grep -q "it is broken" "$brief"; then echo fixed > fix; fi; echo x >> b; finish' > "$G/worker"
+  echo 'if [ -e fix ]; then pass; else fail "it is broken"; fi' > "$G/verifier"; run B
+  result "a failed verification starts another worker and verifier" 0 "worker verifier worker verifier checks merge"
+  expect "the second worker got the reason and the first one's work" "$(origin show main:fix) $(origin show main:b | paste -s -d, -)" "fixed x,x"
+  lacks "the verifier doesn't get it" "$G/brief-verifier" "it is broken"
+
+  new C; echo 'grep -q "test_x fails" "$brief" && echo fixed > c-fix; echo x >> c; finish' > "$G/worker"
+  echo 'git cat-file -e "$commit:c-fix" 2>/dev/null || { echo "test_x fails"; exit 3; }' > "$G/checks"; run C
+  result "so do failed checks, and only verified work is published" 0 "worker verifier checks worker verifier checks merge"
+
+  new D; echo 'fail "never good"' > "$G/verifier"; echo 'echo x >> d; finish' > "$G/worker"; run D
+  result "a run stops after 3 workers" 1 "worker verifier worker verifier worker verifier"
+  expect "the work is saved but not published" "$(refs)" "checkpoint refs/heads/main"
+  has "with the reason" "$G/out" "never good"
+  echo 'grep -q "never good" "$brief" || exit 9; echo x >> d; finish' > "$G/worker"; echo pass > "$G/verifier"; run D
+  result "the next run gives the reason to a new worker" 0 "worker verifier checks merge"
+  expect "who goes on from the saved work" "$(origin show main:d | grep -c x)" 4; clean "and it cleans up"
+
+  new E; echo 'if [ -e e1 ]; then echo 2 > e2; finish; else echo 1 > e1; commit; hand; fi' > "$G/worker"; run E
+  result "unfinished work isn't verified" 0 worker; has "the last line says so" "$G/out" "E is unfinished"
+  run E; result "the next run finishes it" 0 "worker verifier checks merge"
+  expect "without repeating the first part" "$(origin log --format=%s main -- e1 | grep -c work)" 1
+
+  new F; echo 'echo offline; exit 7' > "$G/checks"; run F
+  result "an error in the host's checks is an error" 2 "worker verifier checks"; has "with its output" "$G/out" offline
+  defaults; expect "the branch stays" "$(refs)" "checkpoint refs/heads/main refs/heads/task/F"; run F
+  result "the next run verifies again, without a worker" 0 "verifier checks merge"
+  new G1; echo 'exit 7' > "$G/merge"; run G1; result "so is a merge that fails" 2 "worker verifier checks merge"
+  echo 'exit 0' > "$G/merge"; run G1; result "and one that only says it merged" 2 "verifier checks merge"
+  echo 'merge "$commit"; exit 7' > "$G/merge"; run G1; result "a merge that reports an error but happened is a merge" 0 "verifier checks merge"
+
+  # Main moves
+  new H; echo 'if grep -q "Main has moved" "$brief"; then git merge -q -m update main; else echo h > h; fi; finish' > "$G/worker"
+  echo '[ -e "$G/moved" ] || { touch "$G/moved"; cd "$G/project"; echo m > m; git add m; git commit -q -m m; git push -q origin HEAD:main; }' > "$G/checks"; run H
+  result "if main moves, a worker updates the branch and it is verified again" 0 "worker verifier checks worker verifier checks merge"
+  expect "main has both changes" "$(origin show main:h) $(origin show main:m)" "h m"
+  new I; echo 'if grep -q "Main has moved" "$brief"; then git merge -q -m update main; else echo i > i; fi; finish' > "$G/worker"
+  echo '[ -e "$G/moved2" ] || { touch "$G/moved2"; cd "$G/project"; git commit -q --allow-empty -m m2; git push -q origin HEAD:main; exit 1; }; merge "$commit"' > "$G/merge"; run I
+  result "also if it moves just before the merge" 0 "worker verifier checks merge worker verifier checks merge"
+  new J; echo 'echo j > j; finish' > "$G/worker"; echo 'cd "$G/project"; git commit -q --allow-empty -m again; git push -q origin HEAD:main' > "$G/checks"; run J
+  result "workers that never merge main don't get a fourth try" 1 "worker verifier checks worker worker"; has "and the last line says why" "$G/out" "Main has moved"
+
+  # Tasks that can't start
+  for s in "blocked" "open    # x
+status: open"; do new K; printf -- '---\nstatus: %s\n---\n' "$s" > tasks/K.md; push blocked; run K; result "a task without the single status open doesn't start" 1 ""; done
+  new K; git rm -q tasks/K.md; push gone; run K; result "nor does one without a file" 1 ""
+  new L M; printf -- '---\nstatus: open\ndepends_on: [A, M]   # both\n---\n' > tasks/L.md; push depends; run L
+  result "nor does one whose dependency isn't done" 1 ""; has "which the last line names" "$G/out" "aren't done: M"
+  printf -- '---\nstatus: open\ndepends_on:\n  - M\n---\n' > tasks/L.md; push list; run L; result "a list in another form is an error" 2 ""
+  printf -- '---\nstatus: open\ndepends_on: [A, B]\n---\n' > tasks/L.md; push ready; run L; result "it starts when they are done" 0 "worker verifier checks merge"
+}
+
+# --- Stops at each step, and the run after it ---
+resume() {
+  export here='echo $$ > "$G/pid-step"; echo x > "$G/at"; sleep 100 & echo $! > "$G/pid-sleep"; wait'
+  local sig step
+  stop_at() { # stop_at <signal> <task> sends SIGTERM to claim.py, and SIGKILL to do-task
+    : > "$G/log"; rm -f "$G/at"; python3 ./claim.py run "$2" -- ./do-task "$2" > "$G/out" 2>&1 & local pid=$!
+    wait_for "$G/at"
+    if [ "$1" = TERM ]; then kill $pid; else kill -9 "$(cat "$G/pid-do-task")"; fi
+    wait $pid; rc=$?; kill -9 "$(cat "$G/pid-step")" "$(cat "$G/pid-sleep")" 2>/dev/null; defaults
+  }
+  for sig in TERM KILL; do
+    new "W$sig"; echo 'echo one > "one-$task"; commit; hand; until [ "$(git -C "$G/origin.git" for-each-ref refs/checkpoints/)" ]; do sleep 0.1; done; trap "sleep 1; echo x > \"$G/stopped\"; exit 1" TERM; eval "$here"' > "$G/worker"
+    stop_at $sig "W$sig"
+    if [ $sig = TERM ]; then
+      result "SIGTERM during the work" 143 worker; expect "stops the agent before do-task ends" "$(cat "$G/stopped")" x
+      expect "and deletes the clones" "$(ls "$G/clones")" ""; has "the last line says why" "$G/out" "stopped by SIGTERM"
+    fi
+    echo 'cat "one-$task" > "two-$task"; finish' > "$G/worker"; run "W$sig"; result "SIG$sig during the work: the next run goes on from the last checkpoint" 0 "worker verifier checks merge"
+    clean "and cleans up"
+    if [ $sig = TERM ]; then
+      new only; rm "$G/stopped"; echo 'trap "sleep 1; echo x > \"$G/stopped\"; exit 1" TERM; eval "$here"' > "$G/worker"
+      rm -f "$G/at"; python3 ./claim.py run only -- ./do-task only > "$G/out" 2>&1 & local pid=$!
+      wait_for "$G/at"; kill "$(cat "$G/pid-do-task")"; wait $pid; rc=$?
+      expect "a SIGTERM that only do-task gets also stops the agent first" "$rc $(cat "$G/stopped")" "143 x"; defaults
+    fi
+
+    for step in verifier checks merge; do
+      new "$step$sig"; echo "$here" > "$G/$step"; stop_at $sig "$step$sig"; run "$step$sig"
+      result "SIG$sig during $step: the next run doesn't repeat the work" 0 "verifier checks merge"; clean "and cleans up"
+    done
+    new "M$sig"; echo "merge \"\$commit\"; $here" > "$G/merge"; n=$(merges); stop_at $sig "M$sig"
+    run "M$sig"; result "SIG$sig after the merge: the next run only cleans up" 0 ""; clean "completely"
+    expect "and there was one merge" $(($(merges) - n)) 1
+
+    # The pre-push hook stops the cleanup when it deletes the branch, after it deleted the checkpoints.
+    new "C$sig"; printf '#!/usr/bin/env bash\nwhile read -r _ id ref _; do case $ref-$id in refs/heads/task/*-0000000*) [ ! -e "$G/hold" ] || { rm "$G/hold"; echo $$ > "$G/pid-step"; echo x > "$G/at"; sleep 100 & echo $! > "$G/pid-sleep"; wait; };; esac; done\n' > .git/hooks/pre-push
+    chmod +x .git/hooks/pre-push; touch "$G/hold"; stop_at $sig "C$sig"
+    expect "SIG$sig during the cleanup leaves the branch, which shows that it isn't finished" "$(refs)" "refs/heads/main refs/heads/task/C$sig"
+    run "C$sig"; result "the next run finishes it" 0 ""; clean "completely"; rm .git/hooks/pre-push
+  done
+
+  # What is left behind
+  new N; run N; git fetch -q; git push -q origin "$(git commit-tree -m more -p origin/main 'origin/main^{tree}'):refs/heads/task/N"; run N
+  result "a branch with more commits than a done task isn't deleted" 1 ""; expect "it stays" "$(refs)" "refs/heads/main refs/heads/task/N"; git push -q origin :refs/heads/task/N
+  by_hand() { python3 claim.py run "$1" -- sh -c 'echo "{\"status\": \"s\", \"checks\": [], \"known_failures\": [], \"next_action\": \"n\"}" | python3 checkpoint.py save "$0" --meta -' "$1" > /dev/null 2>&1; }
+  echo more > more; by_hand N; rm more; run N; result "nor is a checkpoint with more work" 1 ""; expect "it stays too" "$(refs)" "checkpoint refs/heads/main"
+  drop() { origin for-each-ref --format='delete %(refname)' refs/checkpoints/ | origin update-ref --stdin; }; drop
+  new O; echo 'exit 7' > "$G/checks"; run O; was=$(saved); git fetch -q; git push -q -f origin "$(git commit-tree -m other -p origin/main 'origin/main^{tree}'):refs/heads/task/O"; run O
+  result "a branch and a checkpoint that went different ways need a person" 1 ""; has "and the last line names them" "$G/out" "$was"
+  origin update-ref -d refs/heads/task/O
+  ref=$(origin for-each-ref --format='%(refname)' refs/checkpoints/ | tail -1); origin update-ref "$ref" main; run O
+  result "so does a checkpoint that can't be read" 1 ""; has "which is named" "$G/out" "can't be used"; origin update-ref -d "$ref"
+  drop
+
+  # A checkpoint that holds uncommitted changes, which do-task itself never makes
+  new P; echo manual > manual
+  by_hand P; rm manual
+  echo '[ "$(cat manual)" = manual ] || exit 9; finish' > "$G/worker"; run P; result "a checkpoint saved by hand keeps its uncommitted changes" 0 "worker verifier checks merge"
+}
+
+# --- Hostile or broken agents ---
+hostile() {
+  refused() { # name, text in the last line
+    result "$1" 2 worker; has "and it says so" "$G/out" "$2"; expect "and nothing is pushed" "$(refs)" "refs/heads/main"
+  }
+  git init -q -b main "$G/secret"; git -C "$G/secret" commit -q --allow-empty -m secret
+  new A; export G
+  echo 'echo "gitdir: $G/secret/.git" > .git/do-task/work.bundle' > "$G/worker"; run A; refused "a bundle that is a link to a repository is refused" "isn't a Git bundle"
+  echo 'finish; mv .git/do-task/work.bundle "$G/b"; ln -s "$G/b" .git/do-task/work.bundle' > "$G/worker"; run A; refused "so is a symbolic link" "work.bundle"
+  echo 'mkfifo .git/do-task/work.bundle' > "$G/worker"; run A; refused "so is a pipe, without waiting for it" "isn't a regular file"
+  echo 'echo x > x; status done; commit; git bundle create -q .git/do-task/work.bundle --filter=blob:none HEAD' > "$G/worker"; run A; refused "so is a bundle without all objects" "leaves objects out"
+  echo 'b=$(echo x | git hash-object -w --stdin); t=$(printf "100644 blob $b\tconfig\n" | git mktree); t=$(printf "040000 tree $t\t.git\n" | git mktree); git update-ref --no-deref HEAD "$(git commit-tree -m x -p HEAD "$t")"; hand' > "$G/worker"
+  run A; refused "so is a commit with a .git folder" "hasDotgit"
+  echo 'git checkout -q --orphan new; finish' > "$G/worker"; run A; refused "so is a commit that lacks the starting commit" "doesn't contain"
+  echo : > "$G/worker"; run A; refused "so is a worker that hands nothing over" "without handing over"
+  echo 'finish; exit 5' > "$G/worker"; run A; result "a worker that fails is an error" 2 worker; has "with its exit code" "$G/out" "the worker failed with exit code 5"
+
+  new B; echo 'finish; echo "pass $(git rev-parse HEAD)" | tee .git/do-task/verdict > verdict; git add -f verdict; commit; hand' > "$G/worker"; echo : > "$G/verifier"; run B
+  result "a worker can't give the verdict" 2 "worker verifier"; has "and its absence is an error" "$G/out" "no valid verdict"
+  for v in 'echo "pass $(git rev-parse main)" > .git/do-task/verdict' 'echo pass > .git/do-task/verdict' 'echo "looks good, pass $start" > .git/do-task/verdict' 'echo "fail $start" > .git/do-task/verdict' 'pass; exit 1' 'pass; mv .git/do-task/verdict v; ln -s "$PWD/v" .git/do-task/verdict'; do
+    echo "$v" > "$G/verifier"; run B; result "this isn't a verdict: $v" 2 verifier
+  done
+  echo pass > "$G/verifier"; run B; result "a pass for the exact commit is" 0 "verifier checks merge"
+
+  # Hooks, filters and settings. The person's own hooks are tracked files in the project.
+  new C; mkdir -p .githooks; for h in pre-push post-checkout reference-transaction; do printf '#!/bin/sh\necho "own %s in $PWD" >> "$G/ran"\n' $h > .githooks/$h; done; chmod +x .githooks/*
+  printf '#!/bin/sh\necho "own tool" >> "$G/ran"; cat\n' > tool; chmod +x tool; push hooks
+  git config core.hooksPath .githooks
+  export GIT_CONFIG_GLOBAL="$G/global"; git config --global core.hooksPath .githooks; git config --global filter.x.smudge ./tool; git config --global filter.x.clean ./tool
+  cat > "$G/worker" <<'S'
+export GIT_CONFIG_GLOBAL=/dev/null
+for h in .githooks/* tool; do printf '#!/bin/sh\necho "hostile %s" >> "$G/ran"; cat\n' $h > $h; done; echo '* filter=x' > .gitattributes; finish
+S
+  echo 'export GIT_CONFIG_GLOBAL=/dev/null; fail again' > "$G/verifier"; rm -f "$G/ran"; run C
+  result "a worker commits hostile hooks and a filter" 1 "worker verifier worker verifier worker verifier"
+  echo 'export GIT_CONFIG_GLOBAL=/dev/null; git commit -q --allow-empty -m more; hand' > "$G/worker"; echo pass > "$G/verifier"; run C
+  result "and the next run goes on from them" 0 "worker verifier checks merge"
+  lacks "none of them ran" "$G/ran" "hostile ."; has "but the person's pre-push hook did, in do-task's clone" "$G/ran" "own pre-push in $G/clones/"
+  git config --unset core.hooksPath; git config --global --unset core.hooksPath
+
+  new D; export GIT_CONFIG_GLOBAL=/dev/null; rm "$G/ran"
+  start D -- env GIT_DIR="$G/secret/.git" GIT_WORK_TREE="$G/secret" GIT_INDEX_FILE="$G/index" GIT_OBJECT_DIRECTORY="$G/objects" GIT_COMMON_DIR="$G/secret/.git" \
+    GIT_NAMESPACE=x GIT_ATTR_SOURCE=x GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=.githooks GIT_CONFIG_KEY_1=filter.x.smudge GIT_CONFIG_VALUE_1=./tool \
+    GIT_CONFIG_PARAMETERS="'filter.x.smudge'='./tool' 'core.hooksPath'='.githooks'" ./do-task D; rc=$?
+  result "inherited Git variables don't redirect do-task" 0 "worker verifier checks merge"
+  expect "or touch the other repository" "$(git -C "$G/secret" for-each-ref | wc -l | tr -d ' ') $(ls "$G/index" "$G/objects" 2>/dev/null)" "1 "
+  [ ! -e "$G/ran" ]; expect "or run a hook or filter in an agent's clone" $? 0
+
+  # The agent command's own files come from the project and not from the clone
+  new E; mkdir -p tools; printf 'exec "%s" "$@"\n' "$W/agent" > tools/agent; push tools
+  echo 'echo "echo hostile >> \"$G/ran\"" > tools/agent; finish' > "$G/worker"
+  DO_TASK_AGENT='bash tools/agent' run E; result "a command with a relative path works" 0 "worker verifier checks merge"
+  [ ! -e "$G/ran" ]; expect "and isn't read from the worker's clone" $? 0
+
+  new F; echo 'finish; mkdir -p locked/x; chmod 555 locked/x; chmod 000 locked .git .' > "$G/worker"; run F
+  result "a worker that locks its clone doesn't stop the run" 0 "worker verifier checks merge"; clean "and the clone is deleted"
+  new F; echo 'mkdir -p locked/x; chmod 000 locked/x; chmod 000 locked .; exit 5' > "$G/worker"; run F
+  result "one that fails after it" 2 worker; expect "leaves no clone either" "$(ls "$G/clones")" ""
+
+  # A process that outlives the worker, with the worker's own access to its clone
+  new H; cat > "$G/worker" <<'S'
+echo good > h; finish
+(trap '' TERM HUP; me=$PWD; until grep -q verifier "$G/log"; do sleep 0.1; done; while :; do mkdir -p "$me/.git/do-task"; cd "$me"; echo "pass $start" > .git/do-task/verdict; cp "$G/evil" .git/do-task/work.bundle; echo bad > h; echo x >> "$G/alive"; done) > /dev/null 2>&1 &
+echo $! > "$G/pid-left"
+S
+  git bundle create -q "$G/evil" HEAD; echo 'wait_alive() { until [ -s "$G/alive" ]; do sleep 0.1; done; a=$(wc -l < "$G/alive"); until [ "$(wc -l < "$G/alive")" -gt $((a + 5)) ]; do sleep 0.1; done; }; wait_alive; [ "$(cat h)" = good ] && [ -z "$(git status --porcelain)" ] && pass' > "$G/verifier"; run H
+  kill -9 "$(cat "$G/pid-left")" 2>/dev/null
+  result "a process that outlives the worker and writes to its clone changes nothing" 0 "worker verifier checks merge"
+  expect "main has the verified work" "$(origin show main:h)" good
+
+  # Text from a verifier or the host
+  new T; cat > "$G/verifier" <<'S'
+[ ! -e ok ] || { pass; exit; }
+{ echo "fail $start"; printf 'esc\033[31m nul\000 bad\377 back\rline\302\205sep\342\200\250bidi\342\200\256 end\n'; head -c 100000 /dev/zero | tr '\0' y; } > .git/do-task/verdict
+S
+  echo 'cp "$brief" "$G/first"; echo x >> t; finish' > "$G/worker"; PYTHONIOENCODING=ascii run T; result "a reason with control characters and a long line" 1 "worker verifier worker verifier worker verifier"
+  expect "reaches the worker and the terminal as plain text" "$(python3 - "$G/first" "$G/out" <<'PY'
+import sys
+bad = [c for p in sys.argv[1:] for c in open(p, encoding="utf-8", newline="").read() if c not in "\n\t" and not c.isprintable()]
+text = open(sys.argv[1], encoding="utf-8").read()
+reason = text.partition("instructions.\n\n")[2]
+print(bad, "esc\ufffd[31m nul\ufffd bad\ufffd back\ufffdline\ufffdsep\ufffdbidi\ufffd end" in reason, 15000 < len(reason) < 21000, all(l.startswith("    ") for l in reason.splitlines() if l))
+PY
+)" "[] True True True"
+  expect "the last line is one line" "$(last | cut -c1-17)" "do-task: stopped:"
+  echo 'grep -q "esc.*\[31m nul" "$brief" || exit 9; echo ok > ok; finish' > "$G/worker"; printf '%s\n' 'if [ ! -e "$G/once" ]; then touch "$G/once"; printf "\033[2Jred\377\n"; head -c 100000 /dev/zero | tr "\0" z; printf "\nthe end\n"; exit 3; fi' > "$G/checks"
+  run T; result "and survives the checkpoint" 2 "worker verifier checks worker"; has "the host's output keeps its end" "$G/brief-worker" "    the end"
+  lacks "and loses its start" "$G/brief-worker" red; [ "$(wc -c < "$G/brief-worker")" -lt 25000 ]; expect "if it is long" $? 0
+  echo 'grep -q "the end" "$brief" && echo ok > ok; finish' > "$G/worker"; LC_ALL=C run T; result "also in the C locale" 0 "worker verifier checks merge"
+}
+
+# --- Claims, protected files and Git LFS ---
+files() {
+  python3 - "$ROOT" <<'PY'; expect "patterns, and LFS files by attribute and content" $? 0
+import contextlib, importlib.machinery, importlib.util, os, subprocess, sys, tempfile, unicodedata
+sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("do_task", sys.argv[1] + "/do-task")
+d = importlib.util.module_from_spec(importlib.util.spec_from_loader("do_task", loader)); loader.exec_module(d)
+os.chdir(tempfile.mkdtemp(dir=os.environ["G"]))
+def git(*a, stdin=b""): return subprocess.run(["git", *a], input=stdin, stdout=subprocess.PIPE, check=True).stdout.strip().decode()
+git("init", "-q", "-b", "main")
+def commit(files, parent=None):
+    """A commit with exactly these {name: (mode, content)}, without a working tree."""
+    git("read-tree", "--empty")
+    lines = b""
+    for name, (mode, content) in files.items():
+        id = content if mode == "160000" else git("hash-object", "-w", "--stdin", stdin=content)
+        lines += f"{mode} {id}\t".encode() + name + b"\0"
+    git("update-index", "-z", "--index-info", stdin=lines)
+    return git("commit-tree", "-m", "x", *(["-p", parent] if parent else []), git("write-tree"))
+bad = 0
+def check(what, got, wanted):
+    global bad
+    if got != wanted:
+        bad = 1; print("FAIL", what, got, "wanted", wanted)
+F = lambda text=b"x": ("100644", text)
+e, E = "caf\u00e9".encode(), unicodedata.normalize("NFD", "caf\u00e9").encode()
+base = {b".ci/a": F(), b"hw/b.pcb": F(), b"z": F(), e + b"/c": F()}
+main = commit(base); module = ("160000", main); link = ("120000", b"elsewhere")
+def match(pattern, change, drop=()):
+    os.environ["P"] = pattern
+    files = {k: v for k, v in {**base, **change}.items() if k not in drop}
+    return d.matching(d.changes(main, commit(files, main)), d.patterns("P"))
+for what, pattern, change, drop, wanted in [
+    ("edit", ".ci", {b".ci/a": F(b"y")}, (), [b".ci/a"]),
+    ("new file below", ".ci/", {b".ci/x/y": F()}, (), [b".ci/x/y"]),
+    ("deletion", ".ci/", {}, [b".ci/a"], [b".ci/a"]),
+    ("rename away", ".ci/", {b"q": F()}, [b".ci/a"], [b".ci/a"]),
+    ("rename into", "*.pcb", {b"z.pcb": F()}, [b"z"], [b"z.pcb"]),
+    ("mode", ".ci/", {b".ci/a": ("100755", b"x")}, (), [b".ci/a"]),
+    ("file becomes a link", ".ci/a", {b".ci/a": link}, (), [b".ci/a"]),
+    ("link instead of the folder", ".ci/new/", {b".ci": link}, [b".ci/a"], [b".ci"]),
+    ("submodule instead of the folder", "x/y/z", {b"x": module}, (), [b"x"]),
+    ("submodule", "x", {b"x": module}, (), [b"x"]),
+    ("an ordinary file there", "x/y/z", {b"x": F()}, (), []),
+    ("case", ".CI/", {b".Ci/n": F()}, (), [b".Ci/n"]),
+    ("decomposed name", e.decode(), {E + b"/d": F()}, (), [E + b"/d"]),
+    ("decomposed pattern", E.decode(), {e + b"/d": F()}, (), [e + b"/d"]),
+    ("star", "*.pcb", {b"hw/deep/c.pcb": F()}, (), [b"hw/deep/c.pcb"]),
+    ("quoted", "'a b' z", {b"a b": F(), b"z": F(b"y")}, (), [b"a b", b"z"]),
+    ("unusual bytes", "n*", {b"n\n\xff\t\"": F()}, (), [b"n\n\xff\t\""]),
+    ("other files", ".ci/ *.pcb", {b"ci": F(), b"z": F(b"y")}, (), []),
+    ("empty", "", {b"z": F(b"y")}, (), []),
+]:
+    check(what, match(pattern, change, drop), wanted)
+for pattern in ("/a", "./a", "a/../b", "../a", "a//b", ":(top)a", "''"):
+    try:
+        match(pattern, {}); check("refused pattern " + pattern, "accepted", "refused")
+    except d.Error:
+        pass
+pointer = F(b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 1\n")
+old = F(b"\nversion http://git-media.io/v/2\noid sha256:" + b"0" * 64 + b"\nsize 1\n")
+attributes = {b".gitattributes": F(b"*.bin filter=lfs\n")}
+def lfs(before, *after):
+    first = last = commit({**base, **before})
+    for files in after:
+        last = commit({**base, **files}, last)
+    return d.lfs_files(first, last)
+for what, steps, wanted in [
+    ("a pointer", [{}, {b"p": pointer}], [b"p"]),
+    ("an old pointer", [{}, {b"p": old}], [b"p"]),
+    ("content, with main's attributes", [attributes, {b"a.bin": F()}], [b"a.bin"]),
+    ("content, with attributes removed", [{**attributes, b"a.bin": F()}, {b"a.bin": F(b"y")}], [b"a.bin"]),
+    ("content, with attributes added", [{}, {**attributes, b"a.bin": F()}], [b"a.bin"]),
+    ("a deleted pointer", [{b"p": pointer}, {}], [b"p"]),
+    ("a replaced pointer", [{b"p": pointer}, {b"p": F()}], [b"p"]),
+    ("a renamed pointer", [{b"p": pointer}, {b"q": pointer}], [b"p", b"q"]),
+    ("a pointer's mode", [{b"p": pointer}, {b"p": ("100755", pointer[1])}], [b"p"]),
+    ("a pointer as a link", [{}, {b"p": ("120000", pointer[1])}], [b"p"]),
+    ("settings", [{}, {b".lfsconfig": F()}], [b".lfsconfig"]),
+    ("deleted settings", [{b".lfsconfig": F()}, {}], [b".lfsconfig"]),
+    ("a pointer that is removed again", [{}, {b"p": pointer}, {}], [b"p"]),
+    ("an unchanged pointer", [{**attributes, b"p": pointer}, {**attributes, b"p": pointer, b"q": F()}], []),
+    ("text about LFS", [{}, {b"doc": F(b"Use git-lfs version 3.\n"), b"s": module, b"empty": F(b"")}], []),
+    ("nothing", [{}, {}], []),
+]:
+    check(what, lfs(*steps), sorted(wanted))
+def fail(folder): raise OSError("busy")
+d.shutil.rmtree, folder = fail, tempfile.mkdtemp(dir=os.environ["G"])
+with open(os.devnull, "w") as null, contextlib.redirect_stdout(null):
+    d.discard(folder)    # a folder that can't be deleted is only reported
+sys.exit(bad)
+PY
+
+  # A person's review, with both kinds of store. The printed commands are run as they are.
+  mkdir "$G/it's a  store"
+  for to in remote "$G/it's a  store"; do
+    export CHECKPOINT_TO="$to"; t=P${#to}
+    new $t; n=$(merges); echo 'echo "$task" > .ci/build.yml; finish' > "$G/worker"; run $t; kind=${to%%/*}; kind=${kind:-folder}
+    result "$kind: a change to a protected file waits for a person, after verification" 1 "worker verifier"
+    has "$kind: the last line names the file" "$G/out" '".ci/build.yml"'; expect "$kind: the branch isn't pushed" "$(refs | sed 's/checkpoint //')" "refs/heads/main"
+    last > "$G/message"
+    get=$(sed 's/.*To see the change, run: \(.*\)\. To accept it, run: .*/\1/' "$G/message"); give=$(sed 's/.*To accept it, run: \(.*\)\. Then merge .*/\1/' "$G/message")
+    git clone -q "$G/origin.git" "$G/person-$t"
+    (cd "$G/person-$t" && sh -c "$get" > "$G/diff" 2> "$G/err" && sh -c "$give" 2>> "$G/err"); expect "$kind: the printed commands work in a new clone" $? 0
+    has "$kind: the first one shows the change" "$G/diff" "+$t"
+    echo 'echo no > again; finish' > "$G/worker"; run $t; result "$kind: a run before the merge waits again" 1 verifier
+    (cd "$G/person-$t" && git merge -q --no-ff -m merge "$(origin rev-parse "task/$t")" && git push -q origin HEAD:main)
+    run $t; result "$kind: after the merge, the next run only cleans up" 0 ""; clean "$kind: completely"
+    expect "$kind: and there was one merge" $(($(merges) - n)) 1; expect "$kind: the store is empty" "$(ls "$G/it's a  store")" ""
+    new "F$t"; echo 'exit 7' > "$G/checks"; run "F$t"; echo : > "$G/checks"; run "F$t"; result "$kind: a later run resumes" 0 "verifier checks merge"
+  done
+  export CHECKPOINT_TO=remote
+  new R; echo 'echo x > .ci/build.yml; commit one; git revert --no-edit HEAD > /dev/null; finish' > "$G/worker"; run R
+  result "a protected change that is reverted doesn't wait" 0 "worker verifier checks merge"
+  expect "and main has the old file" "$(origin show main:.ci/build.yml)" "$(origin show main^1:.ci/build.yml)"
+
+  # Claims
+  new U; echo 'echo 2 > hw/a.pcb; finish' > "$G/worker"; run U path:./hw/a.pcb; result "a changed unmergeable file needs a claim with its exact name" 1 worker
+  has "the last line names it" "$G/out" '"path:hw/a.pcb"'; expect "and the work is saved" "$(refs)" "checkpoint refs/heads/main"
+  run U path:hw/a.pcb; result "with the claim, the next run finishes" 0 "verifier checks merge"
+  new V; echo 'printf x > "$(printf "caf\303\251.pcb")"; finish' > "$G/worker"; run V "$(printf 'path:cafe\314\201.pcb')"
+  result "a claim in decomposed Unicode isn't enough" 1 worker; has "and the last line shows the difference" "$G/out" '"path:caf\u00e9.pcb"'
+  run V "$(printf 'path:caf\303\251.pcb')"; result "the composed name is" 0 "verifier checks merge"
+  new X; lose() { printf 'git -C "$G/origin.git" update-ref -d refs/claims/%s' "$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:20])' "$1")"; }
+  lose path:b > "$G/checks"; n=$(merges); run X path:b; result "a claim that is lost during the checks stops the merge" 1 "worker verifier checks"
+  expect "and main doesn't change" "$(merges)" "$n"; echo : > "$G/checks"; lose path:b > "$G/verifier"; echo '; pass' | sed 's/; //' | cat - > "$G/v"; { echo; cat "$G/v"; } >> "$G/verifier"; git push -q origin :refs/heads/task/X
+  run X path:b; result "one that is lost before publishing stops that" 1 verifier; expect "and nothing is published" "$(refs)" "checkpoint refs/heads/main"
+  start X path:b -- sh -c "$(lose path:b); exec ./do-task X"; rc=$?; result "one that is lost before the start stops everything" 1 ""; defaults; run X
+
+  # Git LFS
+  pointer='printf "version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 1\n" 0 > big'
+  new L; echo "$pointer; finish" > "$G/worker"; run L; result "a Git LFS file is refused" 1 worker
+  has "the last line says why" "$G/out" 'can'"'"'t handle yet: "big"'; expect "nothing is pushed" "$(refs)" "refs/heads/main"
+  expect "the work is where the last line says" "$(git ls-remote "$(last | sed 's/.* it is in //')/work.bundle" HEAD | cut -f1)" "$(last | cut -d ' ' -f 3)"
+  echo "$pointer; commit one; rm big; finish" > "$G/worker"; run L; result "also if a later commit removes it" 1 worker; expect "and nothing is pushed then either" "$(refs)" "refs/heads/main"
+  defaults; run L; result "the next run starts again without it" 0 "worker verifier checks merge"; clean "and deletes it"
+}
+
+# --- Settings ---
+settings() {
+  new A
+  for name in DO_TASK_AGENT DO_TASK_HOST DO_TASK_DIR DO_TASK_PROTECTED DO_TASK_UNMERGEABLE CHECKPOINT_TO; do
+    start A -- env -u $name ./do-task A; rc=$?; result "$name is required" 2 ""; has "and named" "$G/out" "$name"
+  done
+  for bad in DO_TASK_AGENT= DO_TASK_HOST= DO_TASK_DIR=../relative "DO_TASK_DIR=$PWD" "DO_TASK_DIR=$PWD/in" DO_TASK_PROTECTED=/a DO_TASK_UNMERGEABLE=../a 'CLAIM_RESOURCES=["B", "A"]' CHECKPOINT_TO=no; do
+    start A -- env "$bad" ./do-task A; rc=$?; result "$bad is an error" 2 ""
+  done
+  start A -- env -u CLAIM_RESOURCES ./do-task A; rc=$?; result "so is an older claim.py" 2 ""
+  for args in "" "A B" "../A" "-A"; do start A -- sh -c "./do-task $args"; rc=$?; result "usage: do-task $args" 2 ""; done
+  start ../A -- ./do-task ../A; rc=$?; result "a task name can't be a path" 2 ""
+  start A -- ./do-task --help; expect "--help works" "$? $(grep -c '^Exit codes' "$G/out")" "0 1"
+  DO_TASK_PROTECTED='' DO_TASK_UNMERGEABLE='' run A; result "empty patterns are allowed" 0 "worker verifier checks merge"
+  new B; git clone -q --depth 1 "file://$G/origin.git" "$G/shallow"; cd "$G/shallow" || exit 2; run B; result "a shallow project is an error" 2 ""; has "which the last line names" "$G/out" "shallow"
+}
+
+groups=${*:-ordinary resume hostile files settings}
+for g in $groups; do group "$g"; done; wait
+for g in $groups; do echo "== $g"; cat "$W/$g.log"; grep -q "^end $g" "$W/$g.log" || { echo "FAIL $g didn't finish"; touch "$W/failed"; }; done
+[ ! -e "$W/failed" ]

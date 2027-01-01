@@ -311,6 +311,7 @@ odd=$(printf 'path:caf\303\251 \360\237\222\273 "b"\\c')
 c run T path:b "$odd" T -- python3 ../resources T path:b "$odd"
 expect "run passes every requested resource once, in order" $? 0
 LC_ALL=C c run T "$odd" -- python3 ../resources T "$odd"; expect "and the same names in the C locale" $? 0
+c run T path:z path:a -- python3 ../resources T path:z path:a; expect "unsorted names keep their order" $? 0
 CLAIM_RESOURCES='["path:stale"]' c run T -- python3 ../resources T; expect "run replaces an inherited CLAIM_RESOURCES" $? 0
 c run T path:b -- sh -c 'python3 "$CLAIM" run U -- python3 ../resources U'
 expect "a nested run passes only its own resources" $? 0
