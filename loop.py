@@ -7,9 +7,10 @@
 
 Start it in the project's root, outside any agent sandbox. For each task it runs
   claim.py run <task> path:<file>... -- ./do-task <task>
-with the claim.py next to loop.py. If the claims are refused, it tries the next task.
+with the claim.py next to loop.py. If the claims are refused, it tries the next task, and
+the refused one doesn't count towards --runs.
 
-Before each run, loop.py runs the ready command with `sh -c`. Its exit code means:
+Before each run of do-task, loop.py runs the ready command with `sh -c`. Its exit code means:
   0      work is ready
   3      nothing is ready
   4      only items waiting for a person are left
@@ -18,26 +19,31 @@ If another tool fails inside the command, exit with 1 instead of that tool's own
 which could be 3 or 4.
 With 0, it prints one line for each ready task, in the order to try them. A line has the
 task id, then path:<file> for each unmergeable file, separated by tabs. An id has only
-letters, digits, ".", "_" and "-", and starts with a letter or digit. A file can't start
-with "-" or contain control characters. The loop stops at any other output. The command
-should leave out tasks that another agent has claimed.
+ASCII letters, digits, ".", "_" and "-", and starts with a letter or digit. A file can't be
+empty, start with "-" or contain control characters (U+0000 to U+001F and U+007F to U+009F).
+Any other character is allowed. The output must be UTF-8 without empty lines. The loop stops
+with an error at any other output. The command should leave out tasks that another agent has
+claimed.
 
 Exit codes, which the last line of output explains:
   0      nothing is ready
-  2      wrong usage, or an error in the ready check or while taking the claims
+  2      wrong usage, an error or the time limit in the ready check, or an error while
+         taking the claims
   3      do-task ran --runs times and work is still ready
   4      only items waiting for a person are left
   5      do-task failed, lost a claim, or is missing or not executable
   6      a run reached --minutes
   7      3 runs in a row left the ready check's output unchanged, so they finish nothing
   8      the claims for every ready task were refused
-  128+n  signal n stopped the loop (130 for SIGINT, 143 for SIGTERM)
+  128+n  signal n stopped the loop (129 for SIGHUP, 130 for SIGINT, 143 for SIGTERM)
 
---minutes limits each run and each ready check. To stop one, the loop sends SIGTERM once
-and waits up to 60 seconds before it sends SIGKILL, because claim.py can need 40 seconds
-to stop do-task and release its claims. Whatever stops the loop must wait that long too.
+--minutes limits each run, which includes taking its claims, and each ready check. To stop
+one, the loop sends SIGTERM once and waits up to 60 seconds before it sends SIGKILL, because
+claim.py can need 40 seconds to stop do-task and release its claims. Whatever stops the loop
+must wait that long too.
 claim.py stops do-task's process group. do-task has to stop any process outside that group.
-If the loop is killed with SIGKILL, claim.py and do-task keep running and hold the claims.
+SIGKILL and SIGQUIT (Ctrl-\\ in the terminal) end the loop without stopping what it
+started. claim.py and do-task keep running, and hold the claims until do-task ends.
 """
 import argparse
 import os
@@ -52,13 +58,18 @@ READY, NOTHING, WAITING = 0, 3, 4    # exit codes of the ready command
 GRACE = 60
 UNCHANGED = 3    # more than 1, because a run may save a checkpoint for the next one
 # claim.py run exits with 1 for a refused claim and also when its command does. This starts
-# do-task after creating a file, so a missing file shows that do-task never started. Python
+# do-task after writing to a file, so an empty file shows that do-task never started. Python
 # ignores two signals at startup, and do-task would inherit that and never end some pipelines.
 START = """import os, signal, sys
 for name in ("SIGPIPE", "SIGXFSZ"):
     if hasattr(signal, name):
         signal.signal(getattr(signal, name), signal.SIG_DFL)
-open(sys.argv[1], "w").close()
+try:
+    with open(sys.argv[1], "r+") as f:
+        f.write("started")
+except OSError as e:
+    print(f"error: {e}", file=sys.stderr)
+    sys.exit(2)
 os.execvp(sys.argv[2], sys.argv[2:])"""
 
 signalled = 0    # the handler only sets this, so a second signal can't interrupt a stop
@@ -117,9 +128,9 @@ def parse(output):
     for line in lines:
         task, *paths = line.split("\t")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", task) or not all(
-                re.fullmatch(r"path:[^-].*", p) and p.isprintable() for p in paths):
+                re.fullmatch(r"path:(?!-)[^\x00-\x1f\x7f-\x9f]+", p) for p in paths):
             raise Error(f"the ready check printed a malformed line: {line!a}")
-        tasks.append((task, paths))
+        tasks.append((task, [p.encode() for p in paths]))    # the same bytes in any locale
     return tasks
 
 
@@ -137,8 +148,9 @@ def run_first(tasks, minutes):
         began = time.monotonic()
         with tempfile.TemporaryDirectory() as d:
             started = os.path.join(d, "started")
-            code = execute(supervised(task, paths, started), minutes)
-            ran = os.path.exists(started)
+            with open(started, "w") as f:    # stays readable if do-task deletes the folder
+                code = execute(supervised(task, paths, started), minutes)
+                ran = os.fstat(f.fileno()).st_size > 0
         refused = code == 1 and not ran
         result = ("claims refused" if refused else f"exit code {code}" if code is not None
                   else "stopped by a signal" if signalled else "time limit")
@@ -194,7 +206,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--ready", required=True, help="command that lists the ready tasks")
     p.add_argument("--runs", type=positive(int), default=10, help="most times to run do-task (default 10)")
-    p.add_argument("--minutes", type=positive(float), default=60, help="time limit for each run (default 60)")
+    p.add_argument("--minutes", type=positive(float), default=60, help="time limit for each run and ready check (default 60)")
     a = p.parse_args()
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if s != signal.SIGHUP or signal.getsignal(s) != signal.SIG_IGN:     # nohup ignores SIGHUP

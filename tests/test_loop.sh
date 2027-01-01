@@ -33,6 +33,8 @@ case $1 in
   fail*) exit "${1#fail-}" ;;
   hang) echo $$ > "$W/pid-task"; python3 "$CLAIM" list | cut -f1 | sort | paste -s -d ' ' - > "$W/held"
     touch "$W/late"; echo x > "$W/working"; sleep 100; touch "$W/finished" ;;
+  clean) rm -rf "${W:?}"/private/tmp*; exit 1 ;;
+  names) python3 "$CLAIM" list | LC_ALL=C cut -f1 | LC_ALL=C sort > "$W/held" ;;
   signals) while :; do echo y; done 2>/dev/null | head -n 1
     [ -z "$(sh -c 'kill -XFSZ $$; echo ignored')" ] ;;
 esac
@@ -82,10 +84,17 @@ loop; expect "a ready command is required" $rc 2
 
 # What the ready check prints
 for bad in '' '\n' 'T\n\n' '-T\n' '--ttl\n' '--\n' 'T path:a\n' 'T\ta\n' 'T\t--\n' 'T\t--ttl=1\n' 'T\tpath:\n' 'T\tpath:-a\n' \
-  'T\t\n' 'T/../U\n' 'T;id\n' 'T\r\n' 'T\tpath:a\r\n' 'T\tpath:\033a\n' '\377\n' 'T\n-U\n'; do
+  'T\t\n' 'T/../U\n' 'T;id\n' 'T\r\n' 'T\tpath:a\r\n' 'T\tpath:\033a\n' 'T\tpath:a\177\n' 'T\tpath:a\302\205b\n' '\377\n' 'T\tpath:\377\n' 'T\n-U\n'; do
   export bad; loop --ready 'printf -- "$bad"'
   expect "malformed output is an error: $bad" "$rc $(cat "$W/runs") $(grep -cE '^stopped: error: .*(malformed line|UTF-8)' "$W/out")" "2  1"
 done
+
+# A narrow space, a zero-width joiner and a line separator
+names='path:Shot\342\200\257PM.png path:\360\237\221\251\342\200\215\360\237\222\273 path:a\342\200\250b'
+export names; loop --ready 'printf "names"; for n in $names; do printf "\t$n"; done; echo' --runs 1
+ended "a file name can contain any character except control characters" 3 "names" "the limit on runs was reached"
+# shellcheck disable=SC2059,SC2086
+expect "and is claimed unchanged" "$(cat "$W/held")" "$( (echo names; for n in $names; do printf "$n\n"; done) | LC_ALL=C sort)"
 
 # Claims. $(touch pwned) shows that no shell reads a path.
 X=$(as x claim T); Y=$(as y claim path:b)
@@ -96,6 +105,12 @@ loop --ready 'printf "T\nU\tpath:b\n"'; ended "every task is refused" 8 "" "the 
 as "$X" release T; as "$Y" release path:b
 mv "$W/origin.git" "$W/away"; loop --ready 'printf "T\nU\n"'; mv "$W/away" "$W/origin.git"
 ended "an error while claiming isn't a refusal" 2 "" "error: T stopped before do-task started"
+mkdir "$W/private"
+TMPDIR="$W/private" loop --ready 'printf "clean\nU\n"'
+ended "a do-task that deletes the loop's temporary folder and fails isn't refused" 5 "clean" "clean failed"
+printf '#!/bin/sh\nrm -rf "${W:?}"/private/tmp*\n' > .git/hooks/pre-push; chmod +x .git/hooks/pre-push
+TMPDIR="$W/private" loop --ready 'printf "T\nU\n"'; rm .git/hooks/pre-push
+ended "if the folder goes before do-task starts, that is an error" 2 "" "error: T stopped before do-task started"
 mkdir "$W/nogit"; ln -s "$(command -v sh)" "$W/nogit/sh"; python=$(python3 -c 'import sys; print(sys.executable)')
 clean; PATH="$W/nogit" "$python" "$LOOP" --ready 'printf "T\nU\n"' > "$W/out" 2> "$W/err"; rc=$?
 ended "neither is a missing git" 2 "" "error: T stopped before do-task started"
