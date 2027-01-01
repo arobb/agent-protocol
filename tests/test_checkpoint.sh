@@ -319,8 +319,8 @@ step, renames = os.environ["STEP"], []
 def die(*_): os.kill(os.getpid(), signal.SIGKILL)
 real_git, real_rename = c.git, os.rename
 def git(*args, **kw):
-    if "bundle" in args and step == "bundle":
-        with open(args[args.index("create") + 2], "w") as f:
+    if "bundle" in args and step in ("lock", "bundle"):    # git writes to a .lock file first
+        with open(args[args.index("create") + 2] + ".lock" * (step == "lock"), "w") as f:
             f.write("part of a bundle")
         die()
     return real_git(*args, **kw)
@@ -333,17 +333,32 @@ if step == "fsync": os.fsync = die
 sys.argv = ["checkpoint.py", "save", "T", "--meta", os.environ["W"] + "/meta.json"]
 c.main()
 PY
-for step in bundle fsync rename-1 rename-2; do
+newest() { # writes the id of the newest finished checkpoint
+  python3 -c 'import os, sys; sys.path.insert(0, os.path.dirname(os.environ["CP"]))
+import checkpoint as c; print(max(c.finished(c.destination().find(c.key_for("T"))))[1])' > "$W/newest"
+}
+for step in lock bundle fsync rename-1 rename-2; do
   n=$(ls "$W/store" | wc -l)
   { AGENT_ID=$Y STEP=$step python3 "$W/killed.py" > "$W/out"; } 2>/dev/null
   rc=$?
   [ $rc = 137 ] && [ ! -s "$W/out" ] && [ "$(ls "$W/store" | wc -l)" -gt "$n" ]; expect "a save is killed at $step" $? 0
   cp_as - list T >/dev/null; [ $? = 1 ] && grep -q "last complete checkpoint is $good" "$W/err"; expect "and list reports it and names the last complete one" $? 0
   cp_as - verify T "$good"; expect "which is still complete" $? 0
+  grep -q "is newer" "$W/err"; expect "and the newest" $? 1
+  newest; expect "which a program that asks for the newest gets" "$(cat "$W/newest")" "$good"
   partial=$(ls "$W/store" | sort -t- -k2,2n | tail -n 1 | sed 's/^[^-]*-[^-]*-\([^.]*\).*/\1/')
   [ "$partial" != "$good" ] && cp_as - verify T "$partial"; expect "the partial one fails" $? 1
 done
 next=$(cp_as "$Y" save T --meta "$W/meta.json"); expect "the next save works" $? 0
+
+newest; expect "and is the newest" "$(cat "$W/newest")" "$next"
+
+# The same steps, ended by SIGTERM, which checkpoint.py handles
+sed 's/signal.SIGKILL/signal.SIGTERM/' "$W/killed.py" > "$W/stopped.py"; n=$(ls "$W/store")
+for step in lock bundle fsync rename-1 rename-2; do
+  AGENT_ID=$Y STEP=$step python3 "$W/stopped.py" > "$W/out" 2>/dev/null; rc=$?
+  expect "a save stopped by SIGTERM at $step leaves the folder as it was" "$rc $(ls "$W/store")" "143 $n"
+done
 
 # A claim that is lost while the bundle is written
 n=$(ls "$W/store")
@@ -390,6 +405,7 @@ cp "$W/copy.json" "$manifest"; head -c 100 "$W/copy" > "$bundle"; fails "a trunc
 rm "$bundle"; fails "a missing bundle"
 cp "$W/copy" "$bundle"; echo '{' > "$manifest"; fails "a corrupt manifest"
 rm "$manifest"; fails "a missing manifest"
+newest; expect "a finished checkpoint without its manifest still counts as the newest" "$(cat "$W/newest")" "$next"
 cp "$W/copy.json" "$manifest"; cp_as "$Y" resume T "$next" >/dev/null; expect "resume works once the files are back" $? 0
 
 O=$(as o claim U); other=$(cp_as "$O" save U --meta "$W/meta.json")
@@ -413,7 +429,45 @@ c.check_claims = late
 sys.argv = ["checkpoint.py", "drop", "T"]
 c.main()
 PY
-Y=$(cat "$W/new"); cp_as - verify T "$(cat "$W/newer")"; expect "a stale drop keeps the replacement's checkpoint" $? 0
+Y=$(cat "$W/new"); export DROP=$Y; cp_as - verify T "$(cat "$W/newer")"; expect "a stale drop keeps the replacement's checkpoint" $? 0
+cp_as "$Y" save T --meta "$W/meta.json" > /dev/null
+# A drop that is killed after each of its changes
+rm -rf "$W/store-copy"; cp -R "$W/store" "$W/store-copy"; python3 - <<'PY'; expect "a killed drop leaves only whole checkpoints, and marked parts" $? 0
+import os, shutil, subprocess, sys
+code = """
+import os, signal, sys
+sys.path.insert(0, os.path.dirname(os.environ["CP"]))
+import checkpoint as c
+left = [int(sys.argv.pop(1))]
+def counted(real):
+    def change(*a):
+        if left[0] == 0: os.kill(os.getpid(), signal.SIGKILL)
+        left[0] -= 1
+        return real(*a)
+    return change
+os.remove, os.replace, os.rename = map(counted, (os.remove, os.replace, os.rename))
+sys.argv = ["checkpoint.py", "drop", "T"]
+c.main()
+"""
+sys.path.insert(0, os.path.dirname(os.environ["CP"]))
+import checkpoint as c
+store, copy = os.environ["CHECKPOINT_TO"], os.environ["W"] + "/store-copy"
+complete = lambda n: {n + ".json", n + ".bundle"}
+old = {n.partition(".")[0] for n in os.listdir(copy) if n.startswith(c.key_for("T"))}
+whole = {n for n in old if complete(n) <= set(os.listdir(copy)) and not any(f.startswith(n) and f.endswith(".tmp") for f in os.listdir(copy))}
+steps = 0
+while True:
+    rc = subprocess.run([sys.executable, "-c", code, str(steps)], env={**os.environ, "AGENT_ID": os.environ["DROP"]}).returncode
+    if rc == 0: break
+    assert rc == -9, rc
+    now = set(os.listdir(store))
+    for name, entry in c.finished(c.Folder(store).find(c.key_for("T"))).items():
+        stem = f"{c.key_for('T')}-{name[0]}-{name[1]}"
+        assert stem not in whole or complete(stem) <= now, (steps, stem)
+    shutil.rmtree(store); shutil.copytree(copy, store); steps += 1
+assert steps == 6, steps
+shutil.rmtree(store); shutil.copytree(copy, store)
+PY
 cp_as "$Y" drop T; expect "drop deletes the task's files" $? 0
 ls "$W/store" | grep -q "^$(key T)"; expect "including partial ones" $? 1
 cp_as - verify U "$other"; expect "but not another task's" $? 0
