@@ -214,7 +214,7 @@ resume() {
   echo 'echo 2 > q2; commit; hand; for i in $(seq 1000); do [ "$(git -C "$G/origin.git" for-each-ref refs/checkpoints/ | wc -l)" -gt 1 ] && break; done; echo 3 > q3; commit; hand; exit 5' > "$G/worker"; run Q
   expect "also what it hands over while do-task saves the last work" "$rc $(origin show "$(saved):q3")" "2 3"
   defaults; run Q; result "the next run goes on from it" 0 "worker verifier checks merge"
-  new Q2; echo 'echo 1 > q; commit; hand; mv "$G/origin.git" "$G/away.git"' > "$G/worker"; run Q2; mv "$G/away.git" "$G/origin.git"
+  new Q2; echo 'echo 1 > q; commit; mv "$G/origin.git" "$G/away.git"; hand' > "$G/worker"; run Q2; mv "$G/away.git" "$G/origin.git"
   expect "work that can't be saved is kept" "$rc $(git bundle list-heads "$(sed -n 's/^do-task: .* it is in //p' "$G/out")/work.bundle" HEAD | grep -c HEAD)" "2 1"
   claimed=$(origin for-each-ref --format='delete %(refname)' refs/claims/); echo "$claimed" | origin update-ref --stdin
   defaults; start Q2 -- env AGENT_ID=other ./do-task Q2; expect "also when a run ends before it starts" "$? $(ls "$G"/clones/Q2.* | grep -c work.bundle)" "1 1"
@@ -486,7 +486,8 @@ for _ in range(3000): os.mkdir(\"d\"); os.chdir(\"d\")"' > "$G/worker"; (ulimit 
     chmod -RN "$left"; run F7; result "when it can be deleted, the next run" 0 ""; clean "does so"
     new F8; echo 'if [ -e one ]; then echo 2 > two; finish; else echo 1 > one; finish; chmod +a "everyone deny delete,delete_child" .git/do-task; fi' > "$G/worker"; echo '[ -e two ] && pass || fail more' > "$G/verifier"; run F8
     result "a second worker" 0 "worker verifier worker verifier checks merge"; lacks "doesn't make the first one's work look unsaved" "$G/out" "may not be saved"; chmod -RN "$G/clones"; run F8; clean "and the next run cleans up"
-    new F9; echo 'finish; chmod +a "everyone deny list,search,readattr" .git/do-task' > "$G/worker"; run F9; result "a last bundle that can't be read is an error" 2 worker
+    # The folder is locked before it gets its name, because do-task could save the bundle before a later chmod.
+    new F9; echo 'status done; commit; mkdir .git/locked; git bundle create -q .git/locked/work.bundle HEAD ^main; chmod +a "everyone deny list,search,readattr" .git/locked; mv .git/do-task .git/old; mv .git/locked .git/do-task' > "$G/worker"; run F9; result "a last bundle that can't be read is an error" 2 worker
     has "and the last line says where the work may be" "$G/out" "may not be saved. Until the next run, it is in $G/clones/F9."; chmod -RN "$G/clones"; defaults; run F9; result "the next run starts again" 0 "worker verifier checks merge"; clean "and cleans up"
   fi
 
