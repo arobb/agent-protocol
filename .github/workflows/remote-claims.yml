@@ -77,9 +77,15 @@ jobs:
   macos:
     runs-on: macos-26-intel   # GitHub is short of ARM Macs, and these tests don't depend on the processor
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tests:
+          - tests/test_claim.sh && tests/test_checkpoint.sh && tests/test_loop.sh
+          - tests/test_do_task.sh ordinary resume
+          - tests/test_do_task.sh hostile
+          - tests/test_do_task.sh outside
+          - tests/test_do_task.sh files settings
     steps:
       - uses: actions/checkout@v4
-      - run: tests/test_claim.sh
-      - run: tests/test_checkpoint.sh
-      - run: tests/test_loop.sh
-      - run: tests/test_do_task.sh
+      - run: ${{ matrix.tests }}

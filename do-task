@@ -28,13 +28,20 @@ Settings, in the environment. All of them are required:
                             wait for the required checks on the commit. Exit codes are 0 for
                             passed, 3 for failed, with the reason on stdout, or another for
                             an error.
-                         merge <branch> <commit>    merge only if the branch is still at the
-                            commit and contains main. Keep the commit in main's history, so
-                            don't squash or rebase. Exit with 0 only if it is merged.
-  DO_TASK_DIR          absolute path of a folder outside the project, for clones. Each task
-                       has a folder in it, so projects can't share one. do-task deletes only
-                       folders that it marked with a file named .do-task, or that are empty.
+                         merge <branch> <commit>    if main already contains the commit, change
+                            nothing and exit with 0. Otherwise merge only if the branch is
+                            still at the commit and contains main. The host must check both at
+                            the moment of the merge, because an earlier merge that was stopped
+                            can still happen. Keep the commit in main's history, so don't
+                            squash or rebase. Exit with 0 only if it is merged.
+  DO_TASK_DIR          absolute path of a folder outside the project, for clones. Projects
+                       can't share one. Each run makes its own folder there, named
+                       <task>.<random>.
   DO_TASK_PROTECTED    patterns for files whose changes wait for a person. May be empty.
+                       Include do-task, claim.py and checkpoint.py, because they run outside
+                       the sandbox. claim.py and loop.py also run a file in the root that has
+                       the name of a Python module, such as json.py. *.py covers those too, but
+                       in every folder.
   DO_TASK_UNMERGEABLE  patterns for files that need a path: claim. May be empty.
   CHECKPOINT_TO        see checkpoint.py --help. CHECKPOINT_PREFIX can't be under refs/heads/
                        or refs/tags/, because the host could run checks on unverified work.
@@ -42,9 +49,9 @@ Both commands are split like a shell command line, but no shell runs them. They 
 project's root. do-task removes the variables that start with GIT_, except those for names,
 passwords, SSH, HTTP, TLS and proxies, and GIT_CONFIG_GLOBAL, _SYSTEM, _NOSYSTEM, _COUNT, _KEY_
 and _VALUE_. With the last three, it turns off Git's automatic maintenance, which could go on in
-the background, and hooks in the project. The agent command also doesn't get the last three,
-AGENT_ID, or any CLAIM_, CHECKPOINT_ or DO_TASK_ variable. It gets the rest of the environment,
-including any credentials there.
+the background, recursion into submodules, and hooks in the project. The agent command also
+doesn't get the last three, AGENT_ID, or any CLAIM_, CHECKPOINT_ or DO_TASK_ variable. It gets the
+rest of the environment, including any credentials there.
 
 do-task works in its own clone, with the project's Git settings. Settings that the project gets
 through includeIf apply there too, and its hooks run there. If GIT_CONFIG_ variables set a
@@ -74,15 +81,22 @@ main and has no recorded failure. Then it
   5. stops for a person if protected files changed
   6. publishes the commit to the task branch, waits for the checks, checks every claim and
      merges that commit
-  7. deletes the checkpoints, the remote task branch and the task's folder.
+  7. deletes the checkpoints, the remote task branch and the run's folder.
 A bundle can have at most 1 GiB. do-task copies it before it checks it. What the bundle needs must
-be in it or in the history that the worker got. do-task also refuses a commit that can't be
-checked out, or whose task file it can't read.
+be in it or in the history that the worker got. do-task also refuses a commit whose task file it
+can't read, or that can't be checked out. It can have at most 1,000,000 files and folders and
+10 GiB of files, and each new or changed path at most 500 bytes and 100 folders.
 
-Step 2 also comes before each checkpoint, so refused work isn't saved or pushed. Work that was
-handed over but may not be saved stays in the task's folder until the next run. If main moves,
+Step 2 also comes before each checkpoint, so refused work isn't saved or pushed. If main moves,
 or the verifier or the checks fail, a new worker gets the reason. One run starts at most 3
-workers.
+workers. If main already contains the commit before the merge, do-task only does step 7.
+
+Each run deletes its own folder, and folders of the same task that killed runs left. It deletes
+only folders that it marked with a file named .do-task, and none that a live run uses. If that
+fails, or takes more than a minute, a warning names the folder, and the run goes on. Work that was
+handed over but may not be saved stays in the run's folder, in work.bundle or in the worker's
+clone. The last line names the folder. If the run was killed first, the next run names it instead.
+The next run after that line deletes the folder.
 
 Steps 3 and 5, and the rule for .lfsconfig, compare the commit with main. A change that an
 earlier commit makes and a later one reverts doesn't count, but both commits are pushed. So the
@@ -93,28 +107,36 @@ step 7. So the command that lists ready tasks should include a `done` task that 
 task branch or checkpoints.
 
 Exit codes, which the last line of output explains:
-  0    the task is merged and cleaned up, or its unfinished work is saved for the next run
+  0    the task is merged, or its unfinished work is saved for the next run
   1    a person should look
   2    an error, an unknown outcome, or an agent that didn't do what its brief says
   143  SIGTERM stopped it. It stops the agent or the host command, and doesn't start a save,
        because claim.py allows only 10 seconds and the claim may be lost. The next run goes on
-       from the last checkpoint, and work since then is lost.
+       from the last checkpoint. Work that wasn't handed over is lost.
 """
+import os
+import sys
+
+if __name__ == "__main__" and not sys.flags.isolated:
+    # Python would look for its own modules in the project first, and run an agent's json.py here.
+    os.execv(sys.executable, [sys.executable, "-I", "-S", os.path.abspath(__file__), *sys.argv[1:]])
+
 import contextlib
 import errno
+import fcntl
+import io
 import json
-import os
 import re
 import shlex
-import shutil
 import signal
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 import unicodedata
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(HERE)
 sys.dont_write_bytecode = True   # a cache folder would make the working tree dirty
 try:
     import checkpoint
@@ -129,12 +151,21 @@ WORKERS = 3
 TEXT = 20000     # most bytes of a reason from a verifier or the host
 LINKS = (b"120000", b"160000")   # the modes of symbolic links and submodules
 POINTER = re.compile(rb"^version .*(git-lfs|hawser|git-media)", re.M)    # as Git LFS finds them
+HANDED = (".git", "do-task", "work.bundle")     # where a worker puts its bundle
 MESSAGE = 1000000     # most bytes of a verifier's message
 BUNDLE = 1 << 30      # most bytes of a worker's bundle
 HEADER = 1000000      # most bytes of its header
 CAPABILITY = 1000     # most bytes of a header line that starts with @
+FILES = 1000000       # most files and folders in a commit
+SIZE = 10 << 30       # most bytes of its files
+DEPTH = 100           # most folders above a new or changed file
+PATH = 500            # most bytes of its path
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-MARK = ".do-task"    # the file that shows that do-task made a folder
+MARK = ".do-task"     # the file that shows that do-task made a folder. Its run holds a lock on it
+DELETE = 60           # most seconds to spend on deleting a folder
+# Runs checkpoint.py like do-task, with Python's own modules first.
+SCRIPT = ("import runpy, sys; sys.path.append(sys.argv[1]); del sys.argv[:2]; "
+          "runpy.run_path(sys.argv[0], run_name='__main__')")
 SETTINGS = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 PRIVATE = ("AGENT_ID", "CLAIM_", "CHECKPOINT_", "DO_TASK_", *SETTINGS)     # not for agents
 # Other variables could send git to other files, such as GIT_DIR and GIT_CONFIG.
@@ -271,22 +302,22 @@ def lfs_files(main, commit):
         fields = raw("check-attr", "--source", tree, "-z", "--stdin", "filter",
                      stdin=b"".join(n + b"\0" for n in names)).split(b"\0")
         found.update(n for n, value in zip(fields[::3], fields[2::3]) if value == b"lfs")
-    objects = {(id, name) for old, new, *ids, name in changed for mode, id in zip((old, new), ids)
-               if mode not in (b"000000", b"160000")}
+    names = {}                   # of each object
+    for old, new, *ids, name in changed:
+        for mode, id in zip((old, new), ids):
+            if mode not in (b"000000", b"160000"):
+                names.setdefault(id, set()).add(name)
     # Git LFS also uploads what only an earlier commit has, such as a file that was removed again.
     for line in raw("rev-list", "--objects", commit, "^" + main).splitlines():
         id, _, name = line.partition(b" ")
-        objects.add((id, name))
-    ids = {id for id, _ in objects}
-    sizes = raw("cat-file", "--batch-check", stdin=b"".join(id + b"\n" for id in ids)).splitlines()
+        names.setdefault(id, set()).add(name)
+    sizes = raw("cat-file", "--batch-check", stdin=b"".join(id + b"\n" for id in names)).splitlines()
     small = [id for id, kind, size in map(bytes.split, sizes) if kind == b"blob" and int(size) <= 1024]
-    data = raw("cat-file", "--batch", stdin=b"".join(id + b"\n" for id in small))
+    data = io.BytesIO(raw("cat-file", "--batch", stdin=b"".join(id + b"\n" for id in small)))
     for id in small:
-        head, _, data = data.partition(b"\n")
-        size = int(head.split()[2])
-        if POINTER.search(data[:size].strip()):
-            found.update(name for other, name in objects if other == id)
-        data = data[size + 1:]
+        size = int(data.readline().split()[2])
+        if POINTER.search(data.read(size + 1).strip()):
+            found.update(names[id])
     return sorted(found)
 
 
@@ -310,96 +341,88 @@ def read_task(commit, task):
     return status[0], re.findall(r"[\w.-]+", found[1]) if found else []
 
 
-def unlock_one(name, parent):
-    """Make a folder that an agent could write to readable and writable, and return its descriptor.
-    None if it isn't a folder. Also remove macOS's immutable flags from either. parent is the
-    descriptor of the folder above, or None. This never follows a link, even one that a process
-    puts there meanwhile."""
-    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    if getattr(info, "st_flags", 0) & (stat.UF_IMMUTABLE | stat.UF_APPEND):
-        here = os.open(".", FOLDER)
-        try:                     # chflags takes no descriptor, so go to the folder
-            if parent is not None:
-                os.fchdir(parent)
-            os.chflags(name, 0, follow_symlinks=False)
-        finally:
-            os.fchdir(here)
-            os.close(here)
-    if not stat.S_ISDIR(info.st_mode):
-        return None
-    if os.chmod in os.supports_follow_symlinks:
-        os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)
-    else:                        # Linux
-        fd = os.open(name, os.O_PATH | FOLDER, dir_fd=parent)
-        try:
-            os.chmod(f"/proc/self/fd/{fd}", 0o700)
-        finally:
-            os.close(fd)
+def enter(name, parent=None):
+    """Open a folder that an agent could write to, and make it accessible if it isn't. parent is the
+    descriptor of the folder above. This never follows a link, even one that a process puts there
+    meanwhile, and raises OSError for anything but a folder."""
+    mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+    if stat.S_ISDIR(mode) and mode & 0o700 != 0o700:
+        if os.chmod in os.supports_follow_symlinks:
+            os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)
+        else:                    # Linux
+            fd = os.open(name, os.O_PATH | FOLDER, dir_fd=parent)
+            try:
+                os.chmod(f"/proc/self/fd/{fd}", 0o700)
+            finally:
+                os.close(fd)
     return os.open(name, FOLDER, dir_fd=parent)
 
 
-def unlock(path):
-    """Do so for a path and everything below it."""
-    stack = [(None, [path])]     # (descriptor, names still to do) of each open folder
+def take(name):
+    """Delete a file or link in the current folder, or open it if it is a folder."""
+    info = os.stat(name, follow_symlinks=False)
+    if getattr(info, "st_flags", 0) & (stat.UF_IMMUTABLE | stat.UF_APPEND):     # macOS
+        os.chflags(name, 0, follow_symlinks=False)
+    if stat.S_ISDIR(info.st_mode):
+        return enter(name)
+    os.unlink(name)
+
+
+def delete(folder, seconds=DELETE, last=None):
+    """Delete a folder, whatever an agent left in it, and the file last after the rest. Raises Error
+    or OSError if something is left. Folders move to the top before they are emptied, so that
+    any depth needs the same few open files."""
+    end, stuck, problem = time.monotonic() + seconds, {last}, None
+    here, top = os.open(".", FOLDER), enter(folder)
     try:
-        while stack:
-            parent, names = stack[-1]
-            if names:
-                with contextlib.suppress(FileNotFoundError):    # a process can still delete files
-                    fd = unlock_one(names.pop(), parent)
-                    if fd is not None:
-                        stack.append((fd, []))
-                        stack[-1][1].extend(os.listdir(fd))
-            else:
-                stack.pop()
-                if parent is not None:
-                    os.close(parent)
+        os.fchdir(top)
+        while names := [n for n in os.listdir() if n not in stuck]:
+            for name in names:
+                try:
+                    fd = take(name)
+                    if fd is None:
+                        continue
+                    try:
+                        os.fchdir(fd)
+                        for n in os.listdir():
+                            if time.monotonic() > end:
+                                raise Error(f"that took more than {seconds} seconds")
+                            try:
+                                inner = take(n)
+                                if inner is not None:
+                                    os.close(inner)
+                                    os.rename(n, os.urandom(8).hex(), dst_dir_fd=top)
+                            except OSError as e:
+                                problem = e
+                    finally:
+                        os.fchdir(top)
+                        os.close(fd)
+                    os.rmdir(name)
+                except OSError as e:
+                    problem = problem or e
+                    stuck.add(name)
+                if time.monotonic() > end:
+                    raise Error(f"that took more than {seconds} seconds")
+        if len(stuck) > 1:
+            raise problem
+        if last:
+            os.unlink(last)
     finally:
-        for fd, _ in stack:
-            if fd is not None:
-                os.close(fd)
-
-
-def remove(path):
-    """Delete a file, a link or a folder."""
-    unlock(path)
-    if os.path.islink(path) or not os.path.isdir(path):
-        os.remove(path)
-    else:
-        shutil.rmtree(path)
-
-
-def remove_marked(folder):
-    """Delete a task's folder, with the mark last, so that an interrupted deletion can go on."""
-    if not os.path.lexists(folder):
-        return
-    names = [] if os.path.islink(folder) or not os.path.isdir(folder) else os.listdir(folder)
-    if MARK not in names and (names or not os.path.isdir(folder) or os.path.islink(folder)):
-        raise Error(f"{folder} isn't a folder that do-task made, so do-task doesn't delete it")
-    for name in sorted(names, key=lambda n: n == MARK):
-        remove(os.path.join(folder, name))
+        os.fchdir(here)
+        os.close(here)
+        os.close(top)
     os.rmdir(folder)
-
-
-def discard(folder, delete=remove):
-    """Delete a folder that isn't needed any more. What is left is deleted by the task's next run."""
-    try:
-        delete(folder)
-    except (Error, OSError) as e:
-        say(f"{folder} wasn't deleted: {e}")
 
 
 def open_file(folder, *names):
     """Open a file that an agent wrote, by the names of its folders below folder and its own. None
     if there is none. Anything but folders and a regular file is an error, such as a link."""
+    fd = None
     try:
-        fd = os.open(folder, FOLDER)
-    except FileNotFoundError:
-        return None
-    try:
-        for name in names[:-1]:
-            above, fd = fd, os.open(name, FOLDER, dir_fd=fd)
-            os.close(above)
+        for name in (folder, *names[:-1]):
+            above, fd = fd, enter(name, fd)
+            if above is not None:
+                os.close(above)
         f = open(os.open(names[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb")
     except FileNotFoundError:
         return None
@@ -408,11 +431,34 @@ def open_file(folder, *names):
             raise Error(f"{'/'.join(names)} is a link, or is in something that isn't a folder")
         raise
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
     if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
         f.close()
         raise Error(f"{'/'.join(names)} isn't a regular file")
     return f
+
+
+def version(f):
+    """Text that changes when an agent hands over another bundle."""
+    s = os.fstat(f.fileno())
+    return f"{s.st_ino}-{s.st_mtime_ns}-{s.st_size}"
+
+
+def has_unsaved(folder, saved):
+    """Whether a worker's clone in a run's folder has a bundle after the saved version, which starts
+    with the number of its worker. A run saves all work of a worker before it starts another."""
+    try:
+        clone = max((n for n in os.listdir(folder) if n.startswith("worker-")), default=None)
+        if not clone or clone.split("-")[1] < saved[:1]:
+            return False
+        f = open_file(folder, clone, *HANDED)
+        if not f:
+            return False
+        with f:
+            return f"{clone.split('-')[1]}-{version(f)}" != saved
+    except (Error, OSError):     # it can't be read, so it may have one
+        return True
 
 
 def copy_bundle(f, path):
@@ -441,6 +487,28 @@ def check_bundle(path):
         raise Error("the worker's bundle leaves objects out")
 
 
+def check_size(repo, commit):
+    """Raise Error if a commit has too much to check out. A small bundle can have one folder in very
+    many places, so this stops at the limit and doesn't wait for a full list."""
+    files, size, rest = 0, 0, b""
+    p = subprocess.Popen(["git", "-C", repo, "ls-tree", "-r", "-t", "-l", "-z", commit],
+                         stdout=subprocess.PIPE, env={**os.environ, **NO_SETTINGS})
+    try:
+        while data := p.stdout.read(1 << 16):
+            *lines, rest = (rest + data).split(b"\0")
+            files += len(lines)
+            size += sum(int(n) for n in (line.split(None, 4)[3] for line in lines) if n != b"-")
+            if files > FILES or size > SIZE or len(rest) > HEADER:
+                raise Error(f"the worker's commit {commit} has more than {FILES} files and folders, or "
+                            f"more than {SIZE} bytes")
+        if p.wait():
+            raise Error(f"git can't list the files of the worker's commit {commit}")
+    finally:
+        p.kill()
+        p.wait()
+        p.stdout.close()
+
+
 class Run:
     def __init__(self, task):
         for name in [n for n in os.environ if n.startswith("GIT_") and not n.startswith(ALLOWED)]:
@@ -455,7 +523,9 @@ class Run:
         self.hooks = "GIT_CONFIG_VALUE_" + last          # the variable that has do-task's core.hooksPath
         os.environ.update({"GIT_CONFIG_KEY_" + count: "maintenance.auto", "GIT_CONFIG_VALUE_" + count: "false",
                            "GIT_CONFIG_KEY_" + last: "core.hooksPath", self.hooks: os.devnull,
-                           "GIT_CONFIG_COUNT": str(int(last) + 1)})
+                           "GIT_CONFIG_COUNT": str(int(last) + 3)})
+        for n, name in enumerate(("submodule.recurse", "fetch.recurseSubmodules"), int(last) + 1):
+            os.environ.update({f"GIT_CONFIG_KEY_{n}": name, f"GIT_CONFIG_VALUE_{n}": "false"})
         self.task, self.branch = task, f"task/{task}"
         self.agent, self.host = (shlex.split(setting(n)) for n in ("DO_TASK_AGENT", "DO_TASK_HOST"))
         if not self.agent or not self.host:
@@ -475,20 +545,29 @@ class Run:
         real, root = os.path.realpath(parent), os.path.realpath(self.project)
         if not os.path.isabs(parent) or os.path.commonpath([real, root]) == root:
             raise Error("DO_TASK_DIR must be an absolute path outside the project")
-        self.folder = os.path.join(real, task)
-        if os.path.commonpath([self.folder, root]) == self.folder:
-            raise Error(f"DO_TASK_DIR and the task's name give {self.folder}, which holds the project")
-        self.made = False        # whether this run made the folder
+        self.parent = real
+        self.folder = None       # this run's folder
+        self.mark = None         # the descriptor of its mark
+        self.workers = 0         # how many were started
+        self.version = ""        # of the last bundle that was saved
         self.unsaved = None      # what is known about work in the folder that may not be saved
+        self.merged = False      # whether the task is merged, and nothing but folders can be left
+        self.left = []           # the task's folders that weren't deleted
         self.saved = None        # (commit, reason) of the newest checkpoint, and its id
         self.saved_id = None
 
     def prepare(self):
         """Make do-task's own clone, which never has files checked out, and go there."""
-        remove_marked(self.folder)
-        os.makedirs(self.folder, mode=0o700)
-        self.made = True
-        open(os.path.join(self.folder, MARK), "x").close()
+        os.makedirs(self.parent, exist_ok=True)
+        self.delete_older()
+        self.folder = tempfile.mkdtemp(prefix=self.task + ".", dir=self.parent)
+        # The name in the mark shows that do-task made this folder. The mark gets its own name only
+        # when it is locked, so that another run never sees it without the lock.
+        new = os.path.join(self.folder, "new")
+        self.mark = os.open(new, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        fcntl.flock(self.mark, fcntl.LOCK_EX)
+        os.write(self.mark, os.path.basename(self.folder).encode() + b"\n")
+        os.rename(new, os.path.join(self.folder, MARK))
         where = [git("rev-parse", "--path-format=absolute", *a, env=self.with_hooks) for a in (
             ["--git-common-dir"], ["--git-path", "objects"], ["--git-path", "hooks"])]
         own = os.path.join(self.folder, "own")
@@ -522,6 +601,59 @@ class Run:
         # A relative path, which only a GIT_CONFIG_ variable can still set, would depend on the folder.
         hooks = git("config", "--type=path", "core.hooksPath", env=self.with_hooks)
         os.environ[self.hooks] = hooks if os.path.isabs(hooks) else os.devnull
+
+    def note(self, mark, name, text):
+        """Write the version of the last saved bundle, or `told`, in the mark of a folder."""
+        os.pwrite(mark, text.ljust(80).encode(), len(name) + 1)
+
+    def delete_older(self):
+        """Delete what killed runs of this task left, as far as that works. Keep work that may not be
+        saved until a line has named its folder."""
+        end = time.monotonic() + DELETE
+        for name in sorted(os.listdir(self.parent)):
+            if not re.fullmatch(re.escape(self.task) + r"\.[a-z0-9_]{8}", name):
+                continue
+            folder, mark = os.path.join(self.parent, name), None
+            try:
+                top = os.open(folder, FOLDER)
+                try:
+                    mark = os.open(MARK, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=top)
+                finally:
+                    os.close(top)
+                made_by, _, state = os.read(mark, 1000).decode(errors="replace").partition("\n")
+                if made_by != name:
+                    continue
+                fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)      # fails while its run is alive
+                if state.strip() == "told" or not has_unsaved(folder, state.strip()):
+                    self.discard(folder, max(1, end - time.monotonic()), MARK)
+                else:
+                    say(f"an earlier run was killed, and its last work may not be saved. Until the next run, "
+                        f"it is in {folder}")
+                    self.left.append(folder)
+                    self.note(mark, name, "told")
+            except OSError:      # it isn't do-task's, or is in use
+                pass
+            finally:
+                if mark is not None:
+                    os.close(mark)
+
+    def discard(self, folder, seconds=DELETE, last=None):
+        """Delete a folder that isn't needed any more. A failure is only a warning."""
+        try:
+            delete(folder, seconds, last)
+        except (Error, OSError) as e:
+            say(f"warning: {folder} wasn't deleted: {e}")
+            if last:
+                self.left.append(folder)
+
+    def finish(self, code):
+        """Delete this run's folder, unless it has work that may not be saved."""
+        if not self.folder:
+            return
+        if not self.unsaved and has_unsaved(self.folder, self.version):
+            self.unsaved = "may not be saved"
+        if not self.unsaved:     # claim.py ends a stop after 10 seconds
+            self.discard(self.folder, 2 if code == 143 else DELETE, MARK)
 
     def settings_files(self):
         """Absolute paths of the files that git reads settings from here, in order."""
@@ -564,7 +696,8 @@ class Run:
         # Without the person's settings, the checkout runs no hooks or filters. A fetch copies
         # every object, where a local clone would share files that the agent could change.
         git("init", "-q", "--template=", self.format, clone, env=NO_SETTINGS)
-        for args in (["config", "maintenance.auto", "false"], ["fetch", "-q", "--update-head-ok", os.getcwd(), "+refs/heads/*:refs/heads/*"],
+        for args in (["config", "maintenance.auto", "false"],
+                     ["fetch", "-q", "--update-head-ok", os.getcwd(), "+refs/heads/*:refs/heads/*"],
                      ["checkout", "-q", self.branch]):
             git("-C", clone, *args, limit=LONG, env=NO_SETTINGS)
         return clone
@@ -572,36 +705,32 @@ class Run:
     def start(self, role, brief, commit, main, poll, **kw):
         """Run an agent in a new clone. Calls poll(clone) while it runs and after it ends, whatever
         its exit code is."""
-        clone = self.clone(role + "-", commit, main)
+        clone = self.clone(f"{role}-{self.workers}-", commit, main)
         handed = os.path.join(clone, ".git", "do-task")
         os.mkdir(handed)
         with open(os.path.join(handed, "brief.md"), "w", encoding="utf-8") as f:
             f.write(brief)
         say(f"starting a {role} on {commit}")
         env = {k: v for k, v in os.environ.items() if not k.startswith(PRIVATE)}
-        def watch():
-            with contextlib.suppress(PermissionError):    # a locked clone is unlocked at the end
-                poll(clone)
-        code = self.execute([*self.agent, role, clone, f.name], watch, env=env, **kw)
+        code = self.execute([*self.agent, role, clone, f.name], lambda: poll(clone), env=env, **kw)
         if code:
             say(f"the {role} failed with exit code {code}")
-        unlock(clone)
         poll(clone)
         if code:
             raise Error(f"the {role} failed with exit code {code}")
-        discard(clone)           # a verifier shouldn't see the worker's clone
+        self.discard(clone)      # a verifier shouldn't see the worker's clone
 
     def receive(self, clone, intake, start, main):
         """Fetch and save the worker's bundle, if there is a new one."""
-        f = open_file(clone, ".git", "do-task", "work.bundle")
+        f = open_file(clone, *HANDED)
         if not f:
             return
         bundle = os.path.join(self.folder, "work.bundle")
         with f:
-            s = os.fstat(f.fileno())
-            if self.seen == (s.st_ino, s.st_mtime_ns, s.st_size):
+            seen = f"{self.workers}-{version(f)}"
+            if self.seen == seen:
                 return
-            self.seen = (s.st_ino, s.st_mtime_ns, s.st_size)
+            self.seen = seen
             self.unsaved = "may not be saved"     # it can also be the same commit as before
             copy_bundle(f, bundle)
         check_bundle(bundle)
@@ -611,19 +740,25 @@ class Run:
         git("-C", intake, "-c", "fetch.fsckObjects=true", "fetch", *options, bundle,
             "+HEAD:refs/do-task/new", limit=LONG, env=NO_SETTINGS)
         new = git("-C", intake, "rev-parse", "refs/do-task/new^{commit}")
-        # A saved commit that no clone can check out, or whose task can't be read, would stop
-        # every later run.
-        git("-C", intake, "checkout", "-q", "-f", "--detach", new, limit=LONG, env=NO_SETTINGS)
+        check_size(intake, new)
         git("fetch", *options, intake, "+refs/do-task/new:refs/do-task/new", limit=LONG)
         if not contains(new, start):
             raise Error(f"the worker's commit {new} doesn't contain {start}, where it started")
         if new != start and (not self.saved or self.saved[0] != new):
             self.unsaved = "isn't saved or pushed"
+        # A saved commit that a clone can't check out, here or in a longer folder, or whose task
+        # can't be read, would stop every later run.
+        for _, mode, _, _, name in changes(main, new):
+            if mode != b"000000" and (len(name) > PATH or name.count(b"/") > DEPTH):
+                raise Error(f"the worker's commit {new} has a path with more than {PATH} bytes or {DEPTH} "
+                            f"folders: {show([name[:100]])}...")
+        git("-C", intake, "checkout", "-q", "-f", "--detach", new, limit=LONG, env=NO_SETTINGS)
         read_task(new, self.task)
         self.refuse_lfs(main, new)
         self.unsaved = "may not be saved"     # a save that fails or is stopped can have happened
         self.save(new)
-        self.received, self.unsaved = new, None
+        self.received, self.unsaved, self.version = new, None, self.seen
+        self.note(self.mark, os.path.basename(self.folder), self.version)
 
     def work(self, commit, main, reason):
         brief = WORKER.format(task=self.task, branch=self.branch, commit=commit, main=main,
@@ -633,7 +768,7 @@ class Run:
         self.seen = self.received = None
         intake = self.clone("intake-", commit, main)
         self.start("worker", brief, commit, main, lambda clone: self.receive(clone, intake, commit, main))
-        discard(intake)
+        self.discard(intake)
         if not self.received:
             raise Error("the worker finished without handing over a commit")
         return self.received
@@ -675,8 +810,8 @@ class Run:
         self.load(commit)
         meta = {"status": "saved by do-task", "checks": [], "known_failures": [reason] if reason else [],
                 "next_action": f"Read tasks/{self.task}.md and any known failure, then go on."}
-        script = os.path.join(os.path.dirname(os.path.abspath(checkpoint.__file__)), "checkpoint.py")
-        p = subprocess.run([sys.executable, script, "save", self.task, "--meta", "-"],
+        p = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", SCRIPT, HERE,
+                            os.path.join(HERE, "checkpoint.py"), "save", self.task, "--meta", "-"],
                            input=json.dumps(meta), stdout=subprocess.PIPE, text=True)
         if p.returncode:
             raise Error(f"saving {commit} failed")
@@ -744,7 +879,8 @@ class Run:
         tip = claim.branch_tip(ref)      # last, because it shows that the cleanup isn't finished
         if tip and not (contains(main, tip) and claim.swap(ref, tip, "")):
             raise Stop(f"{self.task} is merged, but {self.branch} has other commits")
-        return f"{self.task} is merged and cleaned up"
+        self.merged = True
+        return f"{self.task} is merged"
 
     def run(self):
         checkpoint.check_claims(self.claims, self.owner)
@@ -768,18 +904,24 @@ class Run:
             raise Stop(f"the task branch and the newest checkpoint went different ways: {' and '.join(left)}")
         if commit != saved:
             reason = None
-        workers = 0
         while True:
-            if not reason and not contains(commit, main):
-                reason = f"Main has moved to {main}. Merge it into your branch, and run the checks again."
             try:
                 done = read_task(commit, self.task)[0] == "done"
             except Error as e:   # receive() refuses this, but a person can save it
                 done, reason = False, "\n".join(filter(None, [reason, str(e)]))
+            if done and contains(main, commit):     # someone merged it, or an earlier merge was late
+                if reason:
+                    raise Stop(f"{commit} is already in main, but it has a problem. {reason[:500]}")
+                return self.clean_up(main)
+            status = read_task(main, self.task)[0]
+            if status != "open":
+                raise Stop(f"the task became {status} on main, but main lacks {commit}")
+            if not reason and not contains(commit, main):
+                reason = f"Main has moved to {main}. Merge it into your branch, and run the checks again."
             if reason or not done:
-                if workers == WORKERS:
+                if self.workers == WORKERS:
                     raise Stop(f"{commit} is saved, but {WORKERS} workers didn't finish the task. {(reason or '')[:500]}")
-                workers += 1
+                self.workers += 1
                 commit, reason = self.work(commit, main, reason), None
                 if read_task(commit, self.task)[0] != "done":
                     return f"{self.task} is unfinished. The next run goes on from {commit}"
@@ -799,9 +941,8 @@ class Run:
                 reason = self.checks(commit)
             if reason:
                 self.save(commit, reason)
-                continue
             main = self.main()
-            if not contains(commit, main):
+            if reason or contains(main, commit) or not contains(commit, main):
                 continue
             checkpoint.check_claims(self.claims, self.owner)
             code = self.execute([*self.host, "merge", self.branch, commit])
@@ -839,12 +980,15 @@ def main():
     finally:
         if run:
             os.chdir(run.project)
-            if run.made and not run.unsaved:
-                discard(run.folder, remove_marked)
+            run.finish(code)
+    if run and run.merged:
+        text += f", but these folders are left: {', '.join(run.left)}" if run.left else " and cleaned up"
     if run and run.unsaved:
         text += (f". The last work that was handed over {run.unsaved}. Until the next run, it is "
                  f"in {run.folder}")
     say(text)
+    if run and run.unsaved:
+        run.note(run.mark, os.path.basename(run.folder), "told")
     return code
 
 
