@@ -4,6 +4,8 @@ Word limit: 150.
 
 Continue <project>.
 
+Follow `WRITING.md`, also in chat replies.
+
 If you can't run git, read `hosted/README.md` first.
 
 If `do-task` started you, do only the task and role it gave, and never run `claim.py run` or `do-task`. Workers follow `WORKER.md`. Verifiers follow section 6 of `PROTOCOL.md` and only return pass or fail.

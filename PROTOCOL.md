@@ -154,4 +154,4 @@ Don't ask what a test, a search or a cheap experiment can answer. Never treat a 
 
 ## 10. Writing
 
-Follow `WRITING.md` for all text, including task files, decisions, questions and commit messages.
+Follow `WRITING.md` for all text, including chat replies.
