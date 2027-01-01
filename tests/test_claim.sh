@@ -356,5 +356,24 @@ c run T --ttl 0.08 -- sh -c 'mv "$W/origin.git" "$W/gone"; sleep 30'
 expect "run stops before its claim expires in an outage" $? 1
 mv ../gone ../origin.git
 
+# Unexpected exceptions. Exit code 1 would mean that the claim was refused.
+python=$(python3 -c 'import sys; print(sys.executable)'); mkdir ../nogit
+X=$(PATH="$W/nogit" AGENT_ID=x "$python" "$CLAIM" claim E 2>/dev/null); expect "a missing git is an error" $? 2
+[ -n "$X" ]; expect "and claim prints the identity it tried" $? 0
+PATH="$W/nogit" "$python" "$CLAIM" run E -- /usr/bin/touch "$W/ran" 2> "$W/err"; expect "it is an error for run too" $? 2
+grep -q '^error: ' "$W/err" && ! grep -q Traceback "$W/err" && [ ! -e "$W/ran" ]; expect "which prints it and doesn't start the command" $? 0
+c run E -- ./missing; expect "a missing command is an error" $? 2
+X=$(as x claim E); expect "and its claim is released" $? 0
+as "$X" release E
+broken=$(git -c user.name=t -c user.email=t@t commit-tree -m 'not JSON' "$(git mktree </dev/null)"); export broken
+ref=refs/claims/$(python3 -c 'import hashlib; print(hashlib.sha256(b"E").hexdigest()[:20])'); export ref
+c run E path:b --ttl 0.25 -- sh -c 'git push -q --force origin "$broken:$ref"; sleep 30; touch "$W/continued"'
+expect "a claim that can't be read during a run is an error" $? 2
+[ ! -e "$W/continued" ]; expect "and stops the command" $? 0
+X=$(as x claim path:b); expect "and the other claim is released" $? 0
+as "$X" release path:b
+c run E -- true; expect "run can't take a claim that it can't read" $? 2
+git push -q origin ":$ref"
+
 CLAIM_PREFIX=refs/heads/claims/ as x claim T >/dev/null; expect "claims can live under refs/heads" $? 0
 exit $failed

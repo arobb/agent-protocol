@@ -290,7 +290,7 @@ def release_all(resources, owner):
     for r in resources:
         try:
             release(r, owner)
-        except Error as e:
+        except Exception as e:   # still release the others
             print(f"release failed, {r} will expire: {e}", file=sys.stderr)
 
 
@@ -378,7 +378,7 @@ def main():
         owner = identity(owner)
         try:
             ok, info = take(resource, owner, ttl)
-        except Error:
+        except Exception:
             print(owner)     # the claim may exist, so the caller needs its identity
             raise
         print(info if ok else f"refused: held by {info}", file=sys.stdout if ok else sys.stderr)
@@ -402,4 +402,7 @@ if __name__ == "__main__":
         sys.exit(main())
     except Error as e:
         print(f"error: {e}", file=sys.stderr)
+        sys.exit(2)
+    except Exception as e:       # Python would exit with 1, which means refused
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
         sys.exit(2)

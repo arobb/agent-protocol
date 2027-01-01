@@ -1,10 +1,10 @@
-# Tests claim.py on macOS, and against this repository on GitHub.
+# Tests claim.py, checkpoint.py and loop.py on macOS, and claim.py against this repository on GitHub.
 name: remote-claims
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: &paths [claim.py, checkpoint.py, tests/**, .github/workflows/remote-claims.yml]
+    paths: &paths [claim.py, checkpoint.py, loop.py, tests/**, .github/workflows/remote-claims.yml]
   pull_request:
     paths: *paths
 permissions:
@@ -81,3 +81,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: tests/test_claim.sh
       - run: tests/test_checkpoint.sh
+      - run: tests/test_loop.sh
