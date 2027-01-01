@@ -8,9 +8,33 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # version.py reads the commits that main doesn't have
+      # A push to a branch runs this too, because its result counts for a pull request from that branch.
+      - if: github.ref != 'refs/heads/main'
+        run: .github/version.py check "$HEAD" "${GITHUB_BASE_REF:-main}"
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: tests/test_claim.sh
       - run: tests/test_checkpoint.sh
       - run: tests/test_loop.sh
       - run: tests/test_broker.sh
+      - run: tests/test_version.sh
       - run: git init -q --bare -b main /tmp/remote.git && tests/conformance.sh /tmp/remote.git
       - run: git init -q --bare -b main /tmp/broker.git && SUPERVISOR=no PUBLISH=no tests/conformance.sh /tmp/broker.git "python3 $PWD/tests/broker_cli.py"
+
+  # This has no concurrency setting, because GitHub would cancel waiting jobs. Jobs can safely overlap.
+  tag:
+    needs: claim
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write   # to create the version tag and its release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # version.py reads the merges since the last version
+      - run: .github/version.py tag
+        env:
+          GH_TOKEN: ${{ github.token }}

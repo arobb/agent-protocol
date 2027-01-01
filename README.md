@@ -6,7 +6,7 @@ This repository holds a small, reusable protocol for several coding agents worki
 
 Every project uses the same `PROTOCOL.md`. After prototyping, each project researches its needs and records its own settings in `PROJECT.md`.
 
-This is version 0.2. The claim tool is tested, but no real project has used the whole protocol yet.
+The claim tool is tested, but no real project has used the whole protocol yet.
 
 | File | Purpose |
 |---|---|
@@ -30,7 +30,7 @@ This is version 0.2. The claim tool is tested, but no real project has used the 
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
 5. Write `do-task`, the project's script that does what sections 5 and 6 of `PROTOCOL.md` assign to it. It must tell each agent it starts that `do-task` started it, and give its task id and role.
 
-To upgrade, replace the copied files. Your project-specific rules in `PROJECT.md` stay unchanged.
+To copy or upgrade, follow "Versions" in `TAILORING.md`. `PROJECT.md` keeps your rules.
 
 ## Claims
 

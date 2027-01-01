@@ -12,4 +12,4 @@ In chat, write for a reader who hasn't seen the code or your work:
 - Give results, problems and decisions. Leave out internal details that the reader doesn't need for them.
 - Ask each question so that it can be answered without reading anything else.
 
-Issue #11 holds the development plan. Read `PROTOCOL.md` before you change anything. An agent that didn't write the change verifies the exact commit before it is merged.
+Issue #11 holds the development plan. Read `PROTOCOL.md` and `CONTRIBUTING.md` before you change or verify anything. An agent that didn't write the change verifies the exact commit before it is merged.
