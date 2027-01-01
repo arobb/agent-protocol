@@ -1,4 +1,4 @@
-# Agent protocol (v0.2)
+# Agent protocol
 
 Word limit: 1600.
 

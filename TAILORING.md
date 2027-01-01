@@ -1,4 +1,4 @@
-# Tailoring procedure (v0.2)
+# Tailoring procedure
 
 Word limit: 1400.
 
@@ -6,6 +6,10 @@ Run this once per project, after a prototype and before parallel work starts.
 The procedure turns the prototype and `PROTOCOL.md` into an approved `PROJECT.md`.
 
 One agent runs the procedure. Use a second agent, with a fresh context, for steps 3 and 6.
+
+## Versions
+
+Take all copied files from one version tag, and record the full tag in `PROJECT.md`. To update, read the release notes of each version after yours, up to the new one. Breaking versions are marked. Replace the copied files unchanged, record the new tag, and rerun the step 6 drills that the changes affect.
 
 ## Step 0. Prototype
 
