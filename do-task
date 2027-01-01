@@ -41,9 +41,10 @@ Settings, in the environment. All of them are required:
 Both commands are split like a shell command line, but no shell runs them. They start in the
 project's root. do-task removes the variables that start with GIT_, except those for names,
 passwords, SSH, HTTP, TLS and proxies, and GIT_CONFIG_GLOBAL, _SYSTEM, _NOSYSTEM, _COUNT, _KEY_
-and _VALUE_. The agent command also doesn't get the last three, AGENT_ID, or any CLAIM_,
-CHECKPOINT_ or DO_TASK_ variable. It gets the rest of the environment, including any
-credentials there.
+and _VALUE_. It adds a setting to the last three that turns off Git's automatic maintenance,
+which could run hooks or go on in the background. The agent command also doesn't get the last
+three, AGENT_ID, or any CLAIM_, CHECKPOINT_ or DO_TASK_ variable. It gets the rest of the
+environment, including any credentials there.
 
 do-task works in its own clone, with the project's Git settings. Settings that the project gets
 through includeIf apply there too. A partial clone, or a remote whose URL is a relative path,
@@ -62,7 +63,8 @@ main and has no recorded failure. Then it
   1. saves a checkpoint each time it sees a new bundle of commits from the worker, and always
      of the last one, even if the agent command fails
   2. refuses changes to Git LFS files and .lfsconfig, which it can't handle yet, and LFS
-     pointers in any new commit, even if a later commit removes them
+     pointers in any new commit, even if a later commit removes them. It also refuses these
+     names with capital letters: .lfsconfig, and .gitattributes unless it is deleted
   3. requires a path: claim, with exactly the name that Git stores, for each changed
      unmergeable file
   4. starts a verifier in a new clone of the exact commit
@@ -70,8 +72,12 @@ main and has no recorded failure. Then it
   6. publishes the commit to the task branch, waits for the checks, checks every claim and
      merges that commit
   7. deletes the checkpoints, the remote task branch and the task's folder.
+A bundle can have at most 1 GiB. do-task copies it before it checks it. What the bundle needs must
+be in it or in the history that the worker got. do-task also refuses a commit that can't be
+checked out, or whose task file it can't read.
+
 Step 2 also comes before each checkpoint, so refused work isn't saved or pushed. Work that was
-handed over but couldn't be saved stays in the task's folder until the next run. If main moves,
+handed over but may not be saved stays in the task's folder until the next run. If main moves,
 or the verifier or the checks fail, a new worker gets the reason. One run starts at most 3
 workers.
 
@@ -92,6 +98,7 @@ Exit codes, which the last line of output explains:
        from the last checkpoint, and work since then is lost.
 """
 import contextlib
+import errno
 import json
 import os
 import re
@@ -120,6 +127,10 @@ TEXT = 20000     # most bytes of a reason from a verifier or the host
 LINKS = (b"120000", b"160000")   # the modes of symbolic links and submodules
 POINTER = re.compile(rb"^version .*(git-lfs|hawser|git-media)", re.M)    # as Git LFS finds them
 MESSAGE = 1000000     # most bytes of a verifier's message
+BUNDLE = 1 << 30      # most bytes of a worker's bundle
+HEADER = 1000000      # most bytes of its header
+CAPABILITY = 1000     # most bytes of a header line that starts with @
+FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 MARK = ".do-task"    # the file that shows that do-task made a folder
 SETTINGS = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 PRIVATE = ("AGENT_ID", "CLAIM_", "CHECKPOINT_", "DO_TASK_", *SETTINGS)     # not for agents
@@ -246,7 +257,13 @@ def lfs_files(main, commit):
     """Names of the changed files that concern Git LFS, by main's attributes, the commit's or content."""
     changed = changes(main, commit)
     names = [c[4] for c in changed]
-    found = {n for n in names if n == b".lfsconfig"}
+    # A file system that ignores case also reads these names in another case. Git's attribute
+    # check below reads only .gitattributes, so a new file with another form of it is refused.
+    found = {n for n in names if fold(os.fsdecode(n)) == ".lfsconfig"}
+    for _, mode, _, _, name in changed:
+        last = name.rpartition(b"/")[2]
+        if mode != b"000000" and last != b".gitattributes" and fold(os.fsdecode(last)) == ".gitattributes":
+            found.add(name)
     for tree in (main, commit):
         fields = raw("check-attr", "--source", tree, "-z", "--stdin", "filter",
                      stdin=b"".join(n + b"\0" for n in names)).split(b"\0")
@@ -273,8 +290,11 @@ def lfs_files(main, commit):
 def read_task(commit, task):
     """(status, dependencies) from the task file, or (None, []) if it has no single status."""
     name = f"tasks/{task}.md"
-    if not raw("ls-tree", commit, "--", name):
+    entry = raw("ls-tree", commit, "--", name)
+    if not entry:
         return None, []
+    if not entry.startswith(b"100"):
+        raise Error(f"{name} isn't a regular file")
     text = raw("cat-file", "blob", f"{commit}:{name}").decode(errors="replace").replace("\r\n", "\n")
     head = re.match(r"---\n(.*?\n)---\n", text, re.S)
     status = re.findall(r"^status:[ \t]*(\w+)[ \t]*(?:#.*)?$", head[1], re.M) if head else []
@@ -287,22 +307,62 @@ def read_task(commit, task):
     return status[0], re.findall(r"[\w.-]+", found[1]) if found else []
 
 
-def unlock(folder):
-    """Make every folder in a folder that an agent could write to readable and writable."""
-    if os.path.isdir(folder) and not os.path.islink(folder):
-        os.chmod(folder, 0o700)
-    for d, names, _ in os.walk(folder):
-        for path in (os.path.join(d, n) for n in names):
-            if not os.path.islink(path):
-                os.chmod(path, 0o700)
+def unlock_one(name, parent):
+    """Make a folder that an agent could write to readable and writable, and return its descriptor.
+    None if it isn't a folder. Also remove macOS's immutable flags from either. parent is the
+    descriptor of the folder above, or None. This never follows a link, even one that a process
+    puts there meanwhile."""
+    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if getattr(info, "st_flags", 0) & (stat.UF_IMMUTABLE | stat.UF_APPEND):
+        here = os.open(".", FOLDER)
+        try:                     # chflags takes no descriptor, so go to the folder
+            if parent is not None:
+                os.fchdir(parent)
+            os.chflags(name, 0, follow_symlinks=False)
+        finally:
+            os.fchdir(here)
+            os.close(here)
+    if not stat.S_ISDIR(info.st_mode):
+        return None
+    if os.chmod in os.supports_follow_symlinks:
+        os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)
+    else:                        # Linux
+        fd = os.open(name, os.O_PATH | FOLDER, dir_fd=parent)
+        try:
+            os.chmod(f"/proc/self/fd/{fd}", 0o700)
+        finally:
+            os.close(fd)
+    return os.open(name, FOLDER, dir_fd=parent)
+
+
+def unlock(path):
+    """Do so for a path and everything below it."""
+    stack = [(None, [path])]     # (descriptor, names still to do) of each open folder
+    try:
+        while stack:
+            parent, names = stack[-1]
+            if names:
+                with contextlib.suppress(FileNotFoundError):    # a process can still delete files
+                    fd = unlock_one(names.pop(), parent)
+                    if fd is not None:
+                        stack.append((fd, []))
+                        stack[-1][1].extend(os.listdir(fd))
+            else:
+                stack.pop()
+                if parent is not None:
+                    os.close(parent)
+    finally:
+        for fd, _ in stack:
+            if fd is not None:
+                os.close(fd)
 
 
 def remove(path):
     """Delete a file, a link or a folder."""
+    unlock(path)
     if os.path.islink(path) or not os.path.isdir(path):
         os.remove(path)
     else:
-        unlock(path)
         shutil.rmtree(path)
 
 
@@ -326,22 +386,68 @@ def discard(folder, delete=remove):
         say(f"{folder} wasn't deleted: {e}")
 
 
-def open_file(path):
-    """Open a file that an agent wrote. None if there is none. A link or device is an error."""
+def open_file(folder, *names):
+    """Open a file that an agent wrote, by the names of its folders below folder and its own. None
+    if there is none. Anything but folders and a regular file is an error, such as a link."""
     try:
-        f = open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+        fd = os.open(folder, FOLDER)
     except FileNotFoundError:
         return None
+    try:
+        for name in names[:-1]:
+            above, fd = fd, os.open(name, FOLDER, dir_fd=fd)
+            os.close(above)
+        f = open(os.open(names[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb")
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
+            raise Error(f"{'/'.join(names)} is a link, or is in something that isn't a folder")
+        raise
+    finally:
+        os.close(fd)
     if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
         f.close()
-        raise Error(f"{path} isn't a regular file")
+        raise Error(f"{'/'.join(names)} isn't a regular file")
     return f
+
+
+def copy_bundle(f, path):
+    """Copy a worker's file. The worker can still change it, so check and use only the copy."""
+    size = 0
+    with open(path, "wb") as copy:
+        while data := f.read(1 << 20):
+            size += len(data)
+            if size > BUNDLE:
+                raise Error(f"the worker's bundle has more than {BUNDLE} bytes")
+            copy.write(data)
+
+
+def check_bundle(path):
+    """Raise Error if the file isn't a bundle with every object after its starting commits."""
+    with open(path, "rb") as f:
+        head = f.read(HEADER)
+    # Git would follow a file that says "gitdir: <path>" into another repository.
+    if not head.startswith((b"# v2 git bundle\n", b"# v3 git bundle\n")):
+        raise Error("the worker's file isn't a Git bundle")
+    head, end, _ = head.partition(b"\n\n")
+    lines = [line for line in head.split(b"\n") if line.startswith(b"@")]
+    if not end or any(len(line) > CAPABILITY for line in lines):
+        raise Error("the header of the worker's bundle is too long or has no end")
+    if any(line.startswith(b"@filter") for line in lines):
+        raise Error("the worker's bundle leaves objects out")
 
 
 class Run:
     def __init__(self, task):
         for name in [n for n in os.environ if n.startswith("GIT_") and not n.startswith(ALLOWED)]:
             del os.environ[name]
+        # Automatic maintenance can run hooks, and go on in the background after git ends.
+        count = os.environ.get("GIT_CONFIG_COUNT") or "0"
+        if not re.fullmatch("[0-9]+", count):
+            raise Error("GIT_CONFIG_COUNT isn't a number")
+        os.environ.update({"GIT_CONFIG_COUNT": str(int(count) + 1), "GIT_CONFIG_KEY_" + count: "maintenance.auto",
+                           "GIT_CONFIG_VALUE_" + count: "false"})
         self.task, self.branch = task, f"task/{task}"
         self.agent, self.host = (shlex.split(setting(n)) for n in ("DO_TASK_AGENT", "DO_TASK_HOST"))
         if not self.agent or not self.host:
@@ -365,7 +471,7 @@ class Run:
         if os.path.commonpath([self.folder, root]) == self.folder:
             raise Error(f"DO_TASK_DIR and the task's name give {self.folder}, which holds the project")
         self.made = False        # whether this run made the folder
-        self.unsaved = False     # whether the folder has work that isn't in a checkpoint
+        self.unsaved = None      # what is known about work in the folder that may not be saved
         self.saved = None        # (commit, reason) of the newest checkpoint, and its id
         self.saved_id = None
 
@@ -438,18 +544,23 @@ class Run:
                     p.kill()
                     p.wait()
 
-    def start(self, role, brief, commit, main, poll, **kw):
-        """Run an agent in a new clone. Calls poll(handed) while it runs and after it ends, whatever
-        its exit code is. handed is the clone's .git/do-task."""
+    def clone(self, prefix, commit, main):
+        """Make a clone with only main, a commit and their history, and return its folder."""
         for name, id in (("main", main), (self.branch, commit)):
             git("update-ref", f"refs/heads/{name}", id)
-        clone = tempfile.mkdtemp(prefix=role + "-", dir=self.folder)
+        clone = tempfile.mkdtemp(prefix=prefix, dir=self.folder)
         # Without the person's settings, the checkout runs no hooks or filters. A fetch copies
         # every object, where a local clone would share files that the agent could change.
         git("init", "-q", "--template=", self.format, clone, env=NO_SETTINGS)
-        for args in (["fetch", "-q", "--update-head-ok", os.getcwd(), "+refs/heads/*:refs/heads/*"],
+        for args in (["config", "maintenance.auto", "false"], ["fetch", "-q", "--update-head-ok", os.getcwd(), "+refs/heads/*:refs/heads/*"],
                      ["checkout", "-q", self.branch]):
             git("-C", clone, *args, limit=LONG, env=NO_SETTINGS)
+        return clone
+
+    def start(self, role, brief, commit, main, poll, **kw):
+        """Run an agent in a new clone. Calls poll(clone) while it runs and after it ends, whatever
+        its exit code is."""
+        clone = self.clone(role + "-", commit, main)
         handed = os.path.join(clone, ".git", "do-task")
         os.mkdir(handed)
         with open(os.path.join(handed, "brief.md"), "w", encoding="utf-8") as f:
@@ -458,45 +569,49 @@ class Run:
         env = {k: v for k, v in os.environ.items() if not k.startswith(PRIVATE)}
         def watch():
             with contextlib.suppress(PermissionError):    # a locked clone is unlocked at the end
-                poll(handed)
+                poll(clone)
         code = self.execute([*self.agent, role, clone, f.name], watch, env=env, **kw)
         if code:
             say(f"the {role} failed with exit code {code}")
         unlock(clone)
-        poll(handed)
+        poll(clone)
         if code:
             raise Error(f"the {role} failed with exit code {code}")
         discard(clone)           # a verifier shouldn't see the worker's clone
 
-    def receive(self, handed, start, main):
+    def receive(self, clone, intake, start, main):
         """Fetch and save the worker's bundle, if there is a new one."""
-        f = open_file(os.path.join(handed, "work.bundle"))
+        f = open_file(clone, ".git", "do-task", "work.bundle")
         if not f:
             return
+        bundle = os.path.join(self.folder, "work.bundle")
         with f:
             s = os.fstat(f.fileno())
             if self.seen == (s.st_ino, s.st_mtime_ns, s.st_size):
                 return
-            self.seen, self.unsaved = (s.st_ino, s.st_mtime_ns, s.st_size), True
-            # Git would follow a file that says "gitdir: <path>" into another repository.
-            first = f.readline(100)
-            if first not in (b"# v2 git bundle\n", b"# v3 git bundle\n"):
-                raise Error("the worker's file isn't a Git bundle")
-            while (line := f.readline(10000)).startswith(b"@"):
-                if line.startswith(b"@filter"):
-                    raise Error("the worker's bundle leaves objects out")
-            f.seek(0)
-            bundle = os.path.join(self.folder, "work.bundle")
-            with open(bundle, "wb") as copy:
-                shutil.copyfileobj(f, copy)
-        git("-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head",
-            "--no-recurse-submodules", bundle, "+HEAD:refs/do-task/new", limit=LONG)
-        new = git("rev-parse", "refs/do-task/new^{commit}")
+            self.seen = (s.st_ino, s.st_mtime_ns, s.st_size)
+            self.unsaved = "may not be saved"     # it can also be the same commit as before
+            copy_bundle(f, bundle)
+        check_bundle(bundle)
+        # This clone borrows the project's objects, and some may be private. The intake clone has
+        # only what the worker got, so there git refuses a bundle that needs any other object.
+        options = ["-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"]
+        git("-C", intake, "-c", "fetch.fsckObjects=true", "fetch", *options, bundle,
+            "+HEAD:refs/do-task/new", limit=LONG, env=NO_SETTINGS)
+        new = git("-C", intake, "rev-parse", "refs/do-task/new^{commit}")
+        # A saved commit that no clone can check out, or whose task can't be read, would stop
+        # every later run.
+        git("-C", intake, "checkout", "-q", "-f", "--detach", new, limit=LONG, env=NO_SETTINGS)
+        git("fetch", *options, intake, "+refs/do-task/new:refs/do-task/new", limit=LONG)
         if not contains(new, start):
             raise Error(f"the worker's commit {new} doesn't contain {start}, where it started")
+        if new != start and (not self.saved or self.saved[0] != new):
+            self.unsaved = "isn't saved or pushed"
+        read_task(new, self.task)
         self.refuse_lfs(main, new)
+        self.unsaved = "may not be saved"     # a save that fails or is stopped can have happened
         self.save(new)
-        self.received, self.unsaved = new, False
+        self.received, self.unsaved = new, None
 
     def work(self, commit, main, reason):
         brief = WORKER.format(task=self.task, branch=self.branch, commit=commit, main=main,
@@ -504,7 +619,9 @@ class Run:
         if reason:
             brief += FIX + re.sub("^", "    ", reason, flags=re.M) + "\n"
         self.seen = self.received = None
-        self.start("worker", brief, commit, main, lambda handed: self.receive(handed, commit, main))
+        intake = self.clone("intake-", commit, main)
+        self.start("worker", brief, commit, main, lambda clone: self.receive(clone, intake, commit, main))
+        discard(intake)
         if not self.received:
             raise Error("the worker finished without handing over a commit")
         return self.received
@@ -643,7 +760,11 @@ class Run:
         while True:
             if not reason and not contains(commit, main):
                 reason = f"Main has moved to {main}. Merge it into your branch, and run the checks again."
-            if reason or read_task(commit, self.task)[0] != "done":
+            try:
+                done = read_task(commit, self.task)[0] == "done"
+            except Error as e:   # receive() refuses this, but a person can save it
+                done, reason = False, "\n".join(filter(None, [reason, str(e)]))
+            if reason or not done:
                 if workers == WORKERS:
                     raise Stop(f"{commit} is saved, but {WORKERS} workers didn't finish the task. {(reason or '')[:500]}")
                 workers += 1
@@ -709,7 +830,8 @@ def main():
             if run.made and not run.unsaved:
                 discard(run.folder, remove_marked)
     if run and run.unsaved:
-        text += f". The last work that was handed over isn't saved or pushed. Until the next run, it is in {run.folder}"
+        text += (f". The last work that was handed over {run.unsaved}. Until the next run, it is "
+                 f"in {run.folder}")
     say(text)
     return code
 

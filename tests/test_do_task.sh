@@ -74,6 +74,8 @@ merges() { origin log --merges --format=%s main | grep -c merge; }
 saved() { origin for-each-ref --sort=-refname --count=1 --format='%(parent)' refs/checkpoints/; }   # the newest saved commit
 drop() { origin for-each-ref --format='delete %(refname)' refs/checkpoints/ | origin update-ref --stdin; }
 
+by_hand() { python3 claim.py run "$1" -- sh -c 'echo "{\"status\": \"s\", \"checks\": [], \"known_failures\": [], \"next_action\": \"n\"}" | python3 checkpoint.py save "$0" --meta -' "$1" > /dev/null 2>&1; }   # saves the project's HEAD and files
+
 group() { # group <name> runs the function in the background, with its own remote and project
   (
     export G="$W/$1" CHECKPOINT_TO=remote DO_TASK_PROTECTED=.ci/ DO_TASK_UNMERGEABLE='*.pcb'
@@ -218,10 +220,15 @@ S
   done
   export CHECKPOINT_TO=remote
 
+  # A stop just after the remote took the checkpoint
+  new Z; printf '#!/bin/sh\n[ -e "$G/hold" ] && grep -q refs/checkpoints/ && { rm "$G/hold"; echo $$ > "$G/pid-step"; echo x > "$G/at"; sleep 100 & echo $! > "$G/pid-sleep"; wait; }; exit 0\n' > "$G/origin.git/hooks/post-receive"; chmod +x "$G/origin.git/hooks/post-receive"
+  echo 'touch "$G/hold"; finish; sleep 100 & echo $! > "$G/pid-worker"; wait' > "$G/worker"; stop_at TERM Z; rm "$G/origin.git/hooks/post-receive"
+  expect "SIGTERM after the remote has the checkpoint" "$rc $(refs)" "143 checkpoint refs/heads/main"; lacks "the last line doesn't say that it isn't there" "$G/out" "isn't saved"; has "but that this isn't known" "$G/out" "may not be saved"
+  run Z; result "the next run goes on from it" 0 "verifier checks merge"
+
   # What is left behind
   new N; run N; git fetch -q; git push -q origin "$(git commit-tree -m more -p origin/main 'origin/main^{tree}'):refs/heads/task/N"; run N
   result "a branch with more commits than a done task isn't deleted" 1 ""; expect "it stays" "$(refs)" "refs/heads/main refs/heads/task/N"; git push -q origin :refs/heads/task/N
-  by_hand() { python3 claim.py run "$1" -- sh -c 'echo "{\"status\": \"s\", \"checks\": [], \"known_failures\": [], \"next_action\": \"n\"}" | python3 checkpoint.py save "$0" --meta -' "$1" > /dev/null 2>&1; }
   echo more > more; by_hand N; rm more; run N; result "nor is a checkpoint with more work" 1 ""; expect "it stays too" "$(refs)" "checkpoint refs/heads/main"
   drop
   new O; echo 'exit 7' > "$G/checks"; run O; was=$(saved); git fetch -q; git push -q -f origin "$(git commit-tree -m other -p origin/main 'origin/main^{tree}'):refs/heads/task/O"; run O
@@ -253,6 +260,57 @@ hostile() {
   echo 'git checkout -q --orphan new; finish' > "$G/worker"; run A; refused "so is a commit that lacks the starting commit" "doesn't contain"
   echo : > "$G/worker"; run A; refused "so is a worker that hands nothing over" "without handing over"
   echo 'finish; exit 5' > "$G/worker"; run A; result "a worker that fails is an error" 2 worker; has "with its exit code" "$G/out" "the worker failed with exit code 5"
+
+  # A file that changes after do-task opened it, and links above it. The project has a private commit.
+  drop; new L; printf -- '---\nstatus: done\n---\n' > tasks/L.md; echo private > private; git add -A; git commit -q -m private; export PRIVATE="$PWD"
+  cat > "$G/swap.py" <<'PY'
+import builtins, os, runpy, sys
+real = builtins.open
+def swapped(file, mode="r", *args, **kw):
+    if mode == "wb" and str(file).endswith("/work.bundle"):    # do-task starts to copy
+        with real(real(os.environ["G"] + "/clone-worker").read().strip() + "/.git/do-task/work.bundle", "w") as f:
+            f.write("gitdir: " + os.environ["PRIVATE"] + "/.git\n")
+    return real(file, mode, *args, **kw)
+builtins.open = swapped
+sys.argv = sys.argv[1:]; sys.path.insert(0, os.getcwd())
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+  echo 'python3 -c "print(\"# v2 git bundle\n-\" + \"x\" * 300000)" > .git/do-task/new; mv .git/do-task/new .git/do-task/work.bundle; sleep 1' > "$G/worker"
+  start L -- python3 "$G/swap.py" ./do-task L; rc=$?; refused "a bundle that becomes a link while do-task reads it is refused" "isn't a Git bundle"
+  for part in .git/do-task .git; do
+    rm -rf "$G/moved"; echo "status done; commit; git bundle create -q \"\$G/b\" HEAD ^main; mv $part \"\$G/moved\"; cp \"\$G/b\" \"\$(dirname \"\$(find \"\$G/moved\" -name brief.md)\")/work.bundle\"; ln -s \"\$G/moved\" $part" > "$G/worker"
+    run L; refused "so is one below a link in place of $part" "work.bundle is a link"
+  done
+
+  # The project has objects that the remote lacks. A bundle can name them without having them.
+  echo 'git fetch -q "$PRIVATE" HEAD; p=$(git rev-parse FETCH_HEAD); git reset -q --hard $p; git commit -q --allow-empty -m more; git bundle create -q .git/do-task/work.bundle HEAD ^$p' > "$G/worker"; run L; refused "so is a bundle that needs a private commit" "git -C"
+  for omit in blob tree; do
+    cat > "$G/worker" <<S
+omit=$omit
+S
+    cat >> "$G/worker" <<'S'
+b=$(git -C "$PRIVATE" rev-parse HEAD:private); t=$(git -C "$PRIVATE" rev-parse HEAD:tasks)
+if [ $omit = blob ]; then t=$({ git ls-tree HEAD; printf '100644 blob %s	stolen
+' $b; } | git mktree --missing)
+else t=$({ git ls-tree HEAD | grep -v '	tasks$'; printf '040000 tree %s	tasks
+' $t; } | git mktree --missing); fi
+c=$(git commit-tree -m x -p HEAD $t); { printf '# v2 git bundle
+-%s
+%s HEAD
+
+' "$start" $c; printf '%s
+' $c $t | git pack-objects -q --stdout; } > .git/do-task/work.bundle
+S
+    run L; refused "so is a bundle that leaves out a private $omit" "git -C"
+  done
+  git reset -q --hard origin/main
+
+  # Commits that would stop every later run
+  echo 'printf -- "---\nstatus: done\ndepends_on:\n  - A\n---\n" > tasks/L.md; commit; hand' > "$G/worker"; run L; refused "so is a commit whose task file can't be read" "on one line"
+  echo 'rm tasks/L.md; mkdir tasks/L.md; echo x > tasks/L.md/x; commit; hand' > "$G/worker"; run L; refused "or is a folder" "isn't a regular file"
+  echo 'b=$(echo x | git hash-object -w --stdin); t=$({ git ls-tree HEAD; printf "100644 blob $b\t%0300d\n" 0; } | git mktree); git update-ref --no-deref HEAD "$(git commit-tree -m x -p HEAD "$t")"; hand' > "$G/worker"; run L; refused "so is a commit that can't be checked out" "git -C"
+  printf -- '---\nstatus: done\ndepends_on:\n  - A\n---\n' > tasks/L.md; git commit -q -a -m bad; by_hand L; git reset -q --hard origin/main
+  echo 'grep -q "on one line" "$brief" || exit 9; finish' > "$G/worker"; run L; result "if a person saved such a commit, a worker gets the reason" 0 "worker verifier checks merge"
 
   # The check is part of the change. The verifier runs it, and its output doesn't go to stdout.
   new B; cat > "$G/worker" <<'S'
@@ -297,13 +355,18 @@ S
   git config --unset core.hooksPath; git config --global --unset core.hooksPath
 
   new D; export GIT_CONFIG_GLOBAL=/dev/null; rm "$G/ran"
+  # Git's automatic maintenance is due in the project, and would run the reference-transaction hook.
+  git config gc.autoDetach false; git config gc.autoPackLimit 1; git config maintenance.auto false
+  for i in 1 2 3; do git commit -q --allow-empty -m "$i"; git repack -q -d; done; for i in $(seq 100); do git update-ref "refs/heads/x$i" HEAD; done
+  git config --unset maintenance.auto; rm -f "$G/ran"; echo '[ "$(git config maintenance.auto)" = false ] || exit 9; finish' > "$G/worker"
   start D -- env GIT_DIR="$G/secret/.git" GIT_WORK_TREE="$G/secret" GIT_INDEX_FILE="$G/index" GIT_OBJECT_DIRECTORY="$G/objects" GIT_COMMON_DIR="$G/secret/.git" \
     GIT_NAMESPACE=x GIT_ATTR_SOURCE=x GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=.githooks GIT_CONFIG_KEY_1=filter.x.smudge GIT_CONFIG_VALUE_1=./tool \
     GIT_CONFIG_PARAMETERS="'filter.x.smudge'='./tool' 'core.hooksPath'='.githooks'" ./do-task D; rc=$?
   result "inherited Git variables don't redirect do-task" 0 "worker verifier checks merge"
   expect "or touch the other repository" "$(git -C "$G/secret" for-each-ref | wc -l | tr -d ' ') $(ls "$G/index" "$G/objects" 2>/dev/null)" "1 "
-  [ ! -e "$G/ran" ]; expect "or run a hook or filter in an agent's clone" $? 0
+  expect "or run a hook or filter in an agent's clone, or in the project" "$(sort "$G/ran" 2>/dev/null | uniq -c)" ""
 
+  git config --unset gc.autoPackLimit; start D -- env GIT_CONFIG_COUNT=x ./do-task D; expect "a GIT_CONFIG_COUNT that isn't a number is an error" $? 2; has "and named" "$G/out" "GIT_CONFIG_COUNT isn't a number"
   new D2; mkdir own; printf '#!/bin/sh\necho mine >> "$G/ran"\n' > own/pre-push; chmod +x own/pre-push; push own; git config core.hooksPath own; rm -f "$G/ran"
   echo 'printf "#!/bin/sh\necho hostile >> \"\$G/ran\"\n" > own/pre-push; finish' > "$G/worker"
   start D2 -- env GIT_CONFIG="$G/settings" GIT_EXEC_PATH_X=1 GIT_TRACE="$G/trace" ./do-task D2; rc=$?; git config --unset core.hooksPath
@@ -325,6 +388,12 @@ S
 
   new F; echo 'finish; mkdir -p locked/x; chmod 555 locked/x; chmod 000 locked .git .' > "$G/worker"; run F
   result "a worker that locks its clone doesn't stop the run" 0 "worker verifier checks merge"; clean "and the clone is deleted"
+  new F3; echo 'finish; until grep -q "do-task: saved" "$G/out"; do sleep 0.1; done; rm -rf "$PWD"' > "$G/worker"; run F3
+  result "nor one that deletes it" 0 "worker verifier checks merge"
+  if command -v chflags > /dev/null; then    # macOS
+    new F4; echo 'finish; mkdir fixed; echo x > fixed/x; chflags uchg fixed/x fixed' > "$G/worker"; run F4
+    result "nor one that makes files immutable" 0 "worker verifier checks merge"; clean "and they are deleted"
+  fi
   new F2; echo 'finish; until grep -q "do-task: saved" "$G/out"; do sleep 0.1; done; chmod 000 .git; sleep 1' > "$G/worker"; run F2
   result "nor does one that locks it and goes on" 0 "worker verifier checks merge"
   new F; echo 'mkdir -p locked/x; chmod 000 locked/x; chmod 000 locked .; exit 5' > "$G/worker"; run F
@@ -365,7 +434,7 @@ PY
 # --- Claims, protected files and Git LFS ---
 files() {
   python3 - "$ROOT" <<'PY'; expect "patterns, and LFS files by attribute and content" $? 0
-import contextlib, importlib.machinery, importlib.util, os, subprocess, sys, tempfile, unicodedata
+import contextlib, importlib.machinery, importlib.util, itertools, os, subprocess, sys, tempfile, unicodedata
 sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("do_task", sys.argv[1] + "/do-task")
 d = importlib.util.module_from_spec(importlib.util.spec_from_loader("do_task", loader)); loader.exec_module(d)
@@ -445,6 +514,10 @@ for what, steps, wanted in [
     ("a pointer's mode", [{b"p": pointer}, {b"p": ("100755", pointer[1])}], [b"p"]),
     ("a pointer as a link", [{}, {b"p": ("120000", pointer[1])}], [b"p"]),
     ("settings", [{}, {b".lfsconfig": F()}], [b".lfsconfig"]),
+    ("settings in another case", [{}, {b".LfsConfig": F()}], [b".LfsConfig"]),
+    ("settings that aren't at the root", [{}, {b"x/.lfsconfig": F()}], []),
+    ("attributes in another case", [{}, {b"x/.GitAttributes": F()}], [b"x/.GitAttributes"]),
+    ("attributes in another case that are deleted", [{b".GITATTRIBUTES": F()}, {}], []),
     ("deleted settings", [{b".lfsconfig": F()}, {}], [b".lfsconfig"]),
     ("a pointer that is removed again", [{}, {b"p": pointer}, {}], [b"p"]),
     ("an unchanged pointer", [{**attributes, b"p": pointer}, {**attributes, b"p": pointer, b"q": F()}], []),
@@ -459,10 +532,45 @@ def interrupted(path):
     if not left[0]: raise KeyboardInterrupt
     left[0] -= 1; real(path)
 d.os.remove = interrupted
-with contextlib.suppress(KeyboardInterrupt): d.remove_marked(marked)
-d.os.remove = real
-check("an interrupted deletion keeps the mark", sorted(os.listdir(marked))[0], ".do-task")
+listdir = os.listdir
+for order in itertools.permutations(listdir(marked)):    # a folder's names come in any order
+    left[0] = 2; d.os.remove = interrupted; d.os.listdir = lambda path: list(order) if path == marked else listdir(path)
+    with contextlib.suppress(KeyboardInterrupt): d.remove_marked(marked)
+    d.os.remove, d.os.listdir = real, listdir
+    check(f"an interrupted deletion in the order {order} keeps the mark", (".do-task" in listdir(marked), len(listdir(marked))), (True, 2))
+    for name in order: open(os.path.join(marked, name), "w").close()
 d.remove_marked(marked); check("so the next one finishes it", os.path.exists(marked), False)
+
+# A process can put a link in place of a folder after do-task looked at it.
+top, outside = tempfile.mkdtemp(dir=os.environ["G"]), tempfile.mkdtemp(dir=os.environ["G"])
+os.mkdir(top + "/x"); os.chmod(outside, 0o500); look = os.stat
+def swap(path, **kw):
+    info = look(path, **kw)
+    if path == "x" and kw.get("dir_fd") is not None: os.rmdir(top + "/x"); os.symlink(outside, top + "/x")
+    return info
+d.os.stat = swap
+with contextlib.suppress(OSError): d.unlock(top)
+d.os.stat = look
+check("unlock doesn't change what a link points to", oct(os.stat(outside).st_mode & 0o777), "0o500")
+
+def refused(what, error, call, *args):
+    try: call(*args)
+    except d.Error as e: check(what, error in str(e), True)
+    else: check(what, "accepted", "refused")
+class Endless:
+    def read(self, size): return b"x" * size
+d.BUNDLE, path = 5 << 20, top + "/copy"
+refused("a file that never ends", "more than", d.copy_bundle, Endless(), path)
+check("isn't copied further than the limit", os.path.getsize(path) <= d.BUNDLE, True)
+for what, text, error in [
+    ("a header without an end", b"# v2 git bundle\n-" + b"x" * 2000000, "too long"),
+    ("a header that ends too late", b"# v2 git bundle\n-" + b"x" * 2000000 + b"\n\n", "too long"),
+    ("a long capability", b"# v3 git bundle\n@" + b"x" * 2000 + b"\n\n", "too long"),
+    ("a filter after other lines", b"# v3 git bundle\n@object-format=sha1\n@filter=blob:none\n\n", "leaves objects out"),
+    ("a link", b"gitdir: /x\n\n", "isn't a Git bundle"),
+]:
+    with open(path, "wb") as f: f.write(text)
+    refused(what, error, d.check_bundle, path)
 def fail(folder): raise OSError("busy")
 d.shutil.rmtree, folder = fail, tempfile.mkdtemp(dir=os.environ["G"])
 with open(os.devnull, "w") as null, contextlib.redirect_stdout(null):
@@ -531,7 +639,7 @@ settings() {
   mkdir -p "$G/clones/A/mine"; run A; result "a folder that do-task didn't make isn't deleted" 2 ""; has "and is named" "$G/out" "$G/clones/A isn't a folder that do-task made"
   [ -d "$G/clones/A/mine" ]; expect "it stays" $? 0; rm -r "$G/clones/A"; mkdir "$G/mine"; touch "$G/mine/.do-task"; ln -s "$G/mine" "$G/clones/A"; run A; result "nor is a link" 2 ""; [ -e "$G/mine/.do-task" ]; expect "or what it points to" $? 0
   rm "$G/clones/A"; echo x > "$G/clones/A"; run A; result "nor a file" 2 ""; expect "it stays too" "$(cat "$G/clones/A")" x; rm "$G/clones/A"
-  new project; touch .do-task; DO_TASK_DIR="$G" run project; result "nor the project, if it has the task's name" 2 ""; expect "which stays" "$(ls do-task .do-task 2>&1 | paste -s -d ' ' -)" ".do-task do-task"; rm .do-task
+  new project; touch .do-task; DO_TASK_DIR="$G" run project; result "nor the project, if it has the task's name" 2 ""; expect "which stays" "$([ -e do-task ] && [ -e .do-task ] && echo both)" both; rm .do-task
   mkdir -p "$G/clones/A"; run A; result "an empty folder is used, as after SIGKILL" 0 "worker verifier checks merge"; new A
   mv checkpoint.py "$G/"; start A -- ./do-task A; rc=$?; mv "$G/checkpoint.py" .; result "a missing checkpoint.py is an error" 2 ""; has "which is named" "$G/out" "do-task: error: No module named 'checkpoint'"
   start ../A -- ./do-task ../A; rc=$?; result "a task name can't be a path" 2 ""
