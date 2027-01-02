@@ -36,6 +36,8 @@ In remote mode, the checkpoint and the claims change in one atomic push, so the 
 a worker that lost its claim. A folder can't do that. A worker that loses its claim just after
 `save` or `drop` checked it can still add a checkpoint, or delete those that it listed before
 the check. A folder checkpoint survives the loss of the workspace only if the folder does.
+A save or drop in a folder that is killed can leave a file that ends in .tmp or .tmp.lock.
+`list` reports such a checkpoint as unusable. It never counts as the newest one.
 
 A remote upload can last until the claims expire. Under `claim.py run`, a renewal during the
 upload makes the remote reject it. `save` then tries again, up to three times in all, so an
@@ -216,21 +218,37 @@ class Folder:
             with scratch() as repo:
                 read_from(repo, (temporary[0], TIP), key, id)
             check_claims(resources, owner)
+            # Until the last rename, a .tmp file shows that the save isn't finished.
             os.rename(temporary[0], bundle)
             os.rename(temporary[1], manifest)
             sync(self.path)
         except BaseException:
-            for p in temporary:
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(p)
+            if not os.path.exists(manifest):
+                for p in (bundle, temporary[0] + ".lock", *temporary):    # git makes the .lock file
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(p)
             raise
 
     def drop(self, entries, task, owner):
         check_claims([task], owner)
         paths = [p for entry in entries for p in entry]
-        for path in sorted(paths, key=lambda p: not p.endswith(".json")):    # manifests first
+        for i, path in enumerate(paths):         # manifests first, and each leaves a .tmp file
+            if path.endswith(".json"):
+                os.replace(path, path + ".tmp")
+                paths[i] = path + ".tmp"
+        for path in sorted(set(paths), key=unfinished):
             os.remove(path)
         sync(self.path)
+
+
+def unfinished(path):
+    """Whether a file shows that a save or drop was interrupted."""
+    return path.endswith((".tmp", ".tmp.lock"))
+
+
+def finished(found):
+    """The checkpoints that find returned, without those whose save or drop was interrupted."""
+    return {name: entry for name, entry in found.items() if not any(map(unfinished, entry))}
 
 
 def destination():
@@ -300,8 +318,9 @@ def usable(store, key, id, repo):
         meta = read_from(repo, store.source(found[names[0]]), key, id)
     except Error as e:
         raise Refused(f"checkpoint {id} can't be used: {e}. " + last_complete(read_all(store, key)))
-    if names[0] != max(found):
-        say(f"checkpoint {id} is not the newest. {max(found)[1]} is newer")
+    newest = max(finished(found), default=names[0])
+    if names[0] < newest:
+        say(f"checkpoint {id} is not the newest. {newest[1]} is newer")
     return meta
 
 

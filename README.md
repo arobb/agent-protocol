@@ -20,15 +20,16 @@ The claim tool is tested, but no real project has used the whole protocol yet.
 | `claim.py` | Gives each task to exactly one agent. Needs only Python 3 and git |
 | `checkpoint.py` | Saves unfinished work so that another agent can resume it. Needs `claim.py` |
 | `loop.py` | Runs `do-task` for each ready task, within limits |
+| `do-task` | Runs one claimed task from worker through verifier to merge. Needs `claim.py` and `checkpoint.py` |
 | `hosted/` | Runs `claim.py` in GitHub Actions for agents that can write to GitHub but can't run git |
 
 ## Use it in a project
 
 1. Build a rough prototype first.
-2. Copy `PROTOCOL.md`, `WORKER.md`, `AGENTS.template.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py`, `checkpoint.py` and `loop.py` into the project. Step 4 of `TAILORING.md` copies `AGENTS.template.md` as `AGENTS.md`. If any agent can't run git, copy `hosted/README.md` too. If you redistribute the protocol, include `LICENSE`.
+2. Copy `PROTOCOL.md`, `WORKER.md`, `AGENTS.template.md`, `TAILORING.md`, `PROJECT.template.md`, `CLAIMS.md`, `WRITING.md`, `claim.py`, `checkpoint.py`, `loop.py` and `do-task` into the project. Step 4 of `TAILORING.md` copies `AGENTS.template.md` as `AGENTS.md`. If any agent can't run git, copy `hosted/README.md` too. If you redistribute the protocol, include `LICENSE`.
 3. Tell one agent: "Follow TAILORING.md for this project."
 4. Confirm the goals when it asks, then approve `PROJECT.md`.
-5. Write `do-task`, the project's script that does what sections 5 and 6 of `PROTOCOL.md` assign to it. It must tell each agent it starts that `do-task` started it, and give its task id and role.
+5. Write the agent and host commands that `do-task --help` describes, and set its variables.
 
 To copy or upgrade, follow "Versions" in `TAILORING.md`. `PROJECT.md` keeps your rules.
 
@@ -69,7 +70,9 @@ Section 6 of `PROTOCOL.md` describes how agents merge while the ruleset is activ
 tests/test_claim.sh
 tests/test_checkpoint.sh
 tests/test_loop.sh
+tests/test_do_task.sh [group ...]
 tests/test_broker.sh
+tests/test_version.sh
 tests/conformance.sh <disposable-remote> [claim command]
 ```
 
